@@ -36,7 +36,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 import org.junit.runners.Parameterized.Parameters;
 
-/** Tests formatting parts of files. */
+/// Tests formatting parts of files.
 @RunWith(Parameterized.class)
 public final class PartialFormattingTest {
 
@@ -150,8 +150,7 @@ public final class PartialFormattingTest {
             "}}",
             "");
     int idx = input.indexOf("void");
-    String output = doGetFormatReplacements(input, idx, idx + 1);
-    assertThat(output).isEqualTo(expectedOutput);
+    assertThat(doGetFormatReplacements(input, idx, idx + 1)).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -179,8 +178,7 @@ public final class PartialFormattingTest {
             "}}",
             "");
     int idx = input.indexOf("class");
-    String output = doGetFormatReplacements(input, idx, idx + 1);
-    assertThat(output).isEqualTo(expectedOutput);
+    assertThat(doGetFormatReplacements(input, idx, idx + 1)).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -212,8 +210,7 @@ public final class PartialFormattingTest {
             "}",
             "");
     int idx = input.indexOf("yyy");
-    String output = doGetFormatReplacements(input, idx, idx + 1);
-    assertThat(output).isEqualTo(expectedOutput);
+    assertThat(doGetFormatReplacements(input, idx, idx + 1)).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -394,17 +391,7 @@ public final class PartialFormattingTest {
             "}",
             "");
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, input.getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "3", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(expectedOutput);
+    assertThat(formatMain(input, "-lines", "3")).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -426,17 +413,7 @@ public final class PartialFormattingTest {
             "}",
             "");
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, input.getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "3:4", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(expectedOutput);
+    assertThat(formatMain(input, "-lines", "3:4")).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -472,17 +449,7 @@ public final class PartialFormattingTest {
             "",
             "");
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, input.getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "5", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(expectedOutput);
+    assertThat(formatMain(input, "-lines", "5")).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -518,17 +485,7 @@ public final class PartialFormattingTest {
             "",
             "");
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, input.getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "6", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(expectedOutput);
+    assertThat(formatMain(input, "-lines", "6")).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -564,17 +521,7 @@ public final class PartialFormattingTest {
             "",
             "");
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, input.getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "7", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(expectedOutput);
+    assertThat(formatMain(input, "-lines", "7")).isEqualTo(expectedOutput);
   }
 
   @Test
@@ -1313,11 +1260,14 @@ public final class PartialFormattingTest {
             "}}}",
             "");
 
-    for (; length <= line1.length() + newline.length(); length++) {
-      Range<Integer> range = Range.closedOpen(startOffset, startOffset + length);
-      String output = new Formatter().formatSource(input, ImmutableList.of(range));
-      assertEquals("bad output", expectedFormatLine1, output);
-    }
+    String expectedFormatLine1WithBrace =
+        lines(
+            "class Test {{",
+            "    for (Integer x : Arrays.asList(1, 2, 3)) {",
+            "      System.err.println(x);",
+            "    }",
+            "  }}",
+            "");
 
     String expectedFormatLine1And2 =
         lines(
@@ -1327,10 +1277,28 @@ public final class PartialFormattingTest {
             "}}}",
             "");
 
+    Formatter noReindentFormatter =
+        new Formatter(JavaFormatterOptions.builder().cleanup(false).build());
+    for (; length <= line1.length() + newline.length(); length++) {
+      Range<Integer> range = Range.closedOpen(startOffset, startOffset + length);
+      assertEquals(
+          "bad output",
+          length >= line1.length() ? expectedFormatLine1WithBrace : expectedFormatLine1,
+          new Formatter().formatSource(input, ImmutableList.of(range)));
+      assertEquals(
+          "bad output",
+          expectedFormatLine1,
+          noReindentFormatter.formatSource(input, ImmutableList.of(range)));
+    }
+
     for (; length <= line1.length() + line2.length() + 2 * newline.length(); length++) {
       Range<Integer> range = Range.closedOpen(startOffset, startOffset + length);
       String output = new Formatter().formatSource(input, ImmutableList.of(range));
-      assertEquals("bad output", expectedFormatLine1And2, output);
+      assertEquals("bad output", expectedFormatLine1WithBrace, output);
+      assertEquals(
+          "bad output",
+          expectedFormatLine1And2,
+          noReindentFormatter.formatSource(input, ImmutableList.of(range)));
     }
   }
 
@@ -1363,14 +1331,27 @@ public final class PartialFormattingTest {
             "}}}",
             "");
 
+    String expectedFormatLine1WithBrace =
+        lines(
+            "class Test {{", //
+            "    for (Integer x : Arrays.asList(1, 2, 3)) {", //
+            "      System.err.println(x);",
+            "    }",
+            "  }}",
+            "");
+
+    Formatter noReindentFormatter =
+        new Formatter(JavaFormatterOptions.builder().cleanup(false).build());
     int line2Start = input.indexOf(line2);
     int nonWhitespaceLine2Start = input.indexOf("System.err");
     int start;
     // formatting a range that touches non-whitespace characters in line2 should format line2
     for (start = nonWhitespaceLine2Start; start > (line2Start - newline.length()); start--) {
       Range<Integer> range = Range.closedOpen(start, nonWhitespaceLine2Start + newline.length());
-      String output = new Formatter().formatSource(input, ImmutableList.of(range));
-      assertThat(output).isEqualTo(expectedFormatLine2);
+      assertThat(new Formatter().formatSource(input, ImmutableList.of(range)))
+          .isEqualTo(expectedFormatLine2);
+      assertThat(noReindentFormatter.formatSource(input, ImmutableList.of(range)))
+          .isEqualTo(expectedFormatLine2);
     }
     // formatting a range that touches whitespace characters between line1 and line2 should
     // not result in any formatting
@@ -1378,16 +1359,18 @@ public final class PartialFormattingTest {
     int line1End = input.indexOf(line1) + line1.length();
     for (; start >= line1End; start--) {
       Range<Integer> range = Range.closedOpen(start, line2Start);
-      String output = new Formatter().formatSource(input, ImmutableList.of(range));
-      assertThat(output).isEqualTo(input);
+      assertThat(new Formatter().formatSource(input, ImmutableList.of(range))).isEqualTo(input);
+      assertThat(noReindentFormatter.formatSource(input, ImmutableList.of(range))).isEqualTo(input);
     }
     // formatting a range that touches non-whitespace characters in line1 should format line1
     assertThat(input.substring(start + 1, start + 1 + newline.length())).isEqualTo(newline);
     int line1Start = input.indexOf(line1);
     for (; start >= line1Start; start--) {
       Range<Integer> range = Range.closedOpen(start, line2Start);
-      String output = new Formatter().formatSource(input, ImmutableList.of(range));
-      assertThat(output).isEqualTo(expectedFormatLine1);
+      assertThat(new Formatter().formatSource(input, ImmutableList.of(range)))
+          .isEqualTo(expectedFormatLine1WithBrace);
+      assertThat(noReindentFormatter.formatSource(input, ImmutableList.of(range)))
+          .isEqualTo(expectedFormatLine1);
     }
   }
 
@@ -1427,17 +1410,7 @@ public final class PartialFormattingTest {
       "}",
     };
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, lines(input).getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "3", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(lines(expected));
+    assertThat(formatMain(lines(input), "-lines", "3")).isEqualTo(lines(expected));
   }
 
   @Test
@@ -1457,17 +1430,7 @@ public final class PartialFormattingTest {
       "}",
     };
 
-    Path tmpdir = testFolder.newFolder().toPath();
-    Path path = tmpdir.resolve("Foo.java");
-    Files.write(path, lines(input).getBytes(UTF_8));
-
-    StringWriter out = new StringWriter();
-    StringWriter err = new StringWriter();
-
-    Main main = new Main(new PrintWriter(out, true), new PrintWriter(err, true), System.in);
-    String[] args = {"-lines", "3", path.toString()};
-    assertThat(main.format(args)).isEqualTo(0);
-    assertThat(out.toString()).isEqualTo(lines(expected));
+    assertThat(formatMain(lines(input), "-lines", "3")).isEqualTo(lines(expected));
   }
 
   @Test
@@ -1798,5 +1761,470 @@ public final class PartialFormattingTest {
 
     String output = runFormatter(input, new String[] {"-offset", "13", "-length", "1"});
     assertThat(output).isEqualTo(expectedOutput);
+  }
+
+  // b/30464184: remove unused imports in partial formatting leaves at most one blank line
+  @Test
+  public void unusedImportDeletionNoDoubleBlankLine() throws Exception {
+    String input =
+        lines("package com.example;", "", "import java.util.List;", "", "class Test {}", "");
+    String expectedOutput = lines("package com.example;", "", "class Test {}", "");
+    assertThat(
+            new Formatter()
+                .formatSource(
+                    input,
+                    ImmutableList.of(rangeOf(input, "import java.util.List;")),
+                    /* removeUnusedImports= */ true,
+                    /* sortImports= */ true,
+                    /* reflowLongStrings= */ false))
+        .isEqualTo(expectedOutput);
+
+    String noPackageInput = lines("import java.util.List;", "", "class Test {}", "");
+    String noPackageExpected = lines("class Test {}", "");
+    assertThat(
+            new Formatter()
+                .formatSource(
+                    noPackageInput,
+                    ImmutableList.of(rangeOf(noPackageInput, "import java.util.List;")),
+                    /* removeUnusedImports= */ true,
+                    /* sortImports= */ true,
+                    /* reflowLongStrings= */ false))
+        .isEqualTo(noPackageExpected);
+  }
+
+  // b/150227347: trailing blank lines at EOF removed when range touches EOF
+  @Test
+  public void trailingBlankLinesAtEofRemoved() throws Exception {
+    String input = lines("class Test {", "  void f() {}", "}", "", "", "");
+    String expectedOutput = lines("class Test {", "  void f() {}", "}", "");
+    assertThat(runFormatter(input, new String[] {"-lines", "3:5"})).isEqualTo(expectedOutput);
+    assertThat(runFormatter(input, new String[] {"-lines", "4:5"})).isEqualTo(expectedOutput);
+    assertThat(runFormatter(input, new String[] {"-lines", "4:6"})).isEqualTo(expectedOutput);
+
+    String commentInput = lines("class Test {} // comment", "", "", "");
+    String commentExpected = lines("class Test {} // comment", "");
+    assertThat(runFormatter(commentInput, new String[] {"-lines", "2:3"}))
+        .isEqualTo(commentExpected);
+  }
+
+  /// Returns a text block with its `\n` line separators replaced by the separator under test.
+  private String text(String textBlock) {
+    return textBlock.replace("\n", newline);
+  }
+
+  // b/24140798: wrapping a block in braces re-indents and reformats its misindented body.
+  @Test
+  public void reindentBracesAndBlocks() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+              if (true) {
+                /* comment */ int x =
+                    1 + 2;
+                int y = 3   +   4;
+              } else {
+                int z =
+                    5 + 6;
+              }
+                }
+              }
+            }
+            """);
+    String expectedOutput =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                  if (true) {
+                    /* comment */ int x = 1 + 2;
+                    int y = 3 + 4;
+                  } else {
+                    int z = 5 + 6;
+                  }
+                }
+              }
+            }
+            """);
+
+    assertThat(runFormatter(input, new String[] {"-lines", "3", "-lines", "12"}))
+        .isEqualTo(expectedOutput);
+  }
+
+  @Test
+  public void reindentSwitchEnumModule() throws Exception {
+    String switchInput =
+        text(
+            """
+            class T {
+              void f(int x) {
+                switch (x) {
+                  case 1:
+                    int y = 1   +   2;
+                    break;
+              }
+              }
+            }
+            """);
+    String switchExpected =
+        text(
+            """
+            class T {
+              void f(int x) {
+                switch (x) {
+                  case 1:
+                    int y = 1   +   2;
+                    break;
+                }
+              }
+            }
+            """);
+    assertThat(runFormatter(switchInput, new String[] {"-lines", "3"})).isEqualTo(switchExpected);
+
+    String enumInput =
+        text(
+            """
+            class T {
+              enum E {
+                ONE,
+                TWO;
+                }
+            }
+            """);
+    String enumExpected =
+        text(
+            """
+            class T {
+              enum E {
+                ONE,
+                TWO;
+              }
+            }
+            """);
+    assertThat(runFormatter(enumInput, new String[] {"-lines", "2"})).isEqualTo(enumExpected);
+
+    String moduleInput =
+        text(
+            """
+            module com.example.foo {
+              requires java.base;
+              requires java.sql;
+              }
+            """);
+    String moduleExpected =
+        text(
+            """
+            module com.example.foo {
+              requires java.base;
+              requires java.sql;
+            }
+            """);
+    assertThat(runFormatter(moduleInput, new String[] {"-lines", "1"})).isEqualTo(moduleExpected);
+  }
+
+  @Test
+  public void reindentStatementStartingOnPreviousStatementsLastLine() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+              foo(
+                  1); bar(
+                  2);
+              int y = 1   +   2;
+                }
+              }
+            }
+            """);
+    String expectedOutput =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                  foo(1);
+                  bar(2);
+                  int y = 1 + 2;
+                }
+              }
+            }
+            """);
+    assertThat(new Formatter().formatSource(input, ImmutableList.of(rangeOf(input, "if (true) {"))))
+        .isEqualTo(expectedOutput);
+  }
+
+  @Test
+  public void reindentTrailingMultiLineComment() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+              foo(); /* a
+                     b */
+              int y = 1   +   2;
+                }
+              }
+            }
+            """);
+    String expectedOutput =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                  foo(); /* a
+                         b */
+                  int y = 1 + 2;
+                }
+              }
+            }
+            """);
+    assertThat(new Formatter().formatSource(input, ImmutableList.of(rangeOf(input, "if (true) {"))))
+        .isEqualTo(expectedOutput);
+  }
+
+  @Test
+  public void reindentTextBlockPreserved() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+              String s = \"""
+                  hello
+                  world\""";
+                int y = 1   +   2;
+              }
+            }
+            """);
+    String expectedOutput =
+        text(
+            """
+            class T {
+              void f() {
+                String s =
+                    \"""
+                    hello
+                    world\\
+                    \""";
+                int y = 1   +   2;
+              }
+            }
+            """);
+    assertThat(new Formatter().formatSource(input, ImmutableList.of(rangeOf(input, "void f() {"))))
+        .isEqualTo(expectedOutput);
+  }
+
+  @Test
+  public void reindentTabs() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+            \tvoid f() {
+            \tint x =
+            \t\t1;
+            \t\tint y = 2   +   3;
+            \t}
+            }
+            """);
+    String expectedOutput =
+        text(
+            """
+            class T {
+            \tvoid f() {
+            \t\tint x = 1;
+            \t\tint y = 2   +   3;
+            \t}
+            }
+            """);
+    Formatter tabFormatter =
+        new Formatter(
+            JavaFormatterOptions.builder()
+                .style(JavaFormatterOptions.Style.builder().useTabs(true).build())
+                .build());
+    assertThat(tabFormatter.formatSource(input, ImmutableList.of(rangeOf(input, "void f() {"))))
+        .isEqualTo(expectedOutput);
+  }
+
+  @Test
+  public void reindentDoesNotTouchUnrelatedClassOrMethod() throws Exception {
+    // Editing a Javadoc comment on a class with misindented members.
+    String javadocInput =
+        text(
+            """
+            class Outer {
+              /// Updated doc comment.
+              public static class HeaderRow {
+                  public int field;
+
+                  public void method() {
+                    int x =
+                        1
+                            + 2;
+                  }
+                }
+            }
+            """);
+    assertThat(formatMain(javadocInput, "-lines", "2")).isEqualTo(javadocInput);
+
+    // Editing a statement in one method next to a misindented sibling method.
+    String siblingMethodInput =
+        text(
+            """
+            class T {
+              void a() {
+                int x = 1   +   2;
+              }
+
+                void b() {
+                  int y = 3   +   4;
+                }
+            }
+            """);
+    String siblingMethodExpected =
+        text(
+            """
+            class T {
+              void a() {
+                int x = 1 + 2;
+              }
+
+                void b() {
+                  int y = 3   +   4;
+                }
+            }
+            """);
+    assertThat(formatMain(siblingMethodInput, "-lines", "3")).isEqualTo(siblingMethodExpected);
+  }
+
+  @Test
+  public void reindentReflowsLongLinesAndCleansUpInSinglePass() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+              String s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+              foo();;
+                }
+              }
+            }
+            """);
+    String firstPass = formatMain(input, "-lines", "3");
+    String expected =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                  String s =
+                      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                  foo();
+                }
+              }
+            }
+            """);
+    assertThat(firstPass).isEqualTo(expected);
+    // Formatting all lines touched by pass 1 is a fixed point.
+    assertThat(formatMain(firstPass, "-lines", "3:6")).isEqualTo(expected);
+  }
+
+  @Test
+  public void reindentDedentReflowsStringAndReordersModifiersInSinglePass() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+                  static class Inner {
+                    final
+                    private String s = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau";;
+                  }
+            }
+            """);
+    String firstPass = formatMain(input, "-lines", "2");
+    String expected =
+        text(
+            """
+            class T {
+              static class Inner {
+                private final String s =
+                    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho"
+                        + " sigma tau";
+              }
+            }
+            """);
+    assertThat(firstPass).isEqualTo(expected);
+    assertThat(formatMain(firstPass, "-lines", "2:6")).isEqualTo(expected);
+  }
+
+  @Test
+  public void reindentChainedElseBlockConvergesInSinglePass() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f(boolean b) {
+                  if (b) {
+                    a();
+                  } else {
+                    b();
+                  }
+              }
+            }
+            """);
+    String firstPass = formatMain(input, "-lines", "3");
+    String expected =
+        text(
+            """
+            class T {
+              void f(boolean b) {
+                if (b) {
+                  a();
+                } else {
+                  b();
+                }
+              }
+            }
+            """);
+    assertThat(firstPass).isEqualTo(expected);
+    assertThat(formatMain(firstPass, "-lines", "3:7")).isEqualTo(expected);
+  }
+
+  @Test
+  public void reindentClosingBraceOnlyActivatesEnclosingBlock() throws Exception {
+    String input =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                      foo();
+                  }
+              }
+            }
+            """);
+    String firstPass = formatMain(input, "-lines", "5");
+    String expected =
+        text(
+            """
+            class T {
+              void f() {
+                if (true) {
+                  foo();
+                }
+              }
+            }
+            """);
+    assertThat(firstPass).isEqualTo(expected);
+    assertThat(formatMain(firstPass, "-lines", "4:5")).isEqualTo(expected);
   }
 }

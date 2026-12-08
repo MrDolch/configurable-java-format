@@ -19,9 +19,9 @@ import static java.util.Comparator.comparing;
 
 import com.google.common.base.CharMatcher;
 import com.google.common.base.MoreObjects;
-import com.google.common.base.Strings;
 import com.google.common.collect.DiscreteDomain;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableRangeSet;
 import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import com.google.common.collect.TreeRangeSet;
@@ -35,6 +35,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.IntFunction;
+import java.util.function.ToIntFunction;
 
 /*
  * Throughout this file, {@code i} is an index for input lines, {@code j} is an index for output
@@ -42,14 +44,21 @@ import java.util.Map;
  * toks.
  */
 
-/**
- * {@code JavaOutput} extends {@link Output Output} to represent a Java output document. It includes
- * methods to emit the output document.
- */
+/// `JavaOutput` extends [Output] to represent a Java output document. It includes methods to emit
+/// the output document.
 public final class JavaOutput extends Output {
+  /// A brace-delimited block scope recorded by [JavaInputAstVisitor].
+  record BlockScope(int openK, int closeK) {}
+
+  /// Formatting replacements together with any input character ranges promoted for re-indentation.
+  record FormatReplacements(
+      ImmutableList<Replacement> replacements, ImmutableRangeSet<Integer> reindentedCharRanges) {}
+
   private final String lineSeparator;
   private final Input javaInput; // Used to follow along while emitting the output.
   private final CommentsHelper commentsHelper; // Used to re-flow comments.
+  private final IntFunction<String> indentFunction;
+  private final ToIntFunction<CharSequence> visualLength;
   private final Map<Integer, BlankLineWanted> blankLines = new HashMap<>(); // Info on blank lines.
   private final RangeSet<Integer> partialFormatRanges = TreeRangeSet.create();
 
@@ -61,16 +70,49 @@ public final class JavaOutput extends Output {
   private StringBuilder lineBuilder = new StringBuilder();
   private StringBuilder spacesPending = new StringBuilder();
 
-  /**
-   * {@code JavaOutput} constructor.
-   *
-   * @param javaInput the {@link Input}, used to match up blank lines in the output
-   * @param commentsHelper the {@link CommentsHelper}, used to rewrite comments
-   */
+  private static final int MAX_CACHED_SPACES = 100;
+  private static final String[] spaces = new String[MAX_CACHED_SPACES + 1];
+
+  /// Returns an indentation string of the given number of spaces.
+  static String spaces(int indent) {
+    if (indent <= 0) {
+      return "";
+    }
+    if (indent <= MAX_CACHED_SPACES) {
+      String result = spaces[indent];
+      if (result == null) {
+        result = spaces[indent] = " ".repeat(indent);
+      }
+      return result;
+    }
+    return " ".repeat(indent);
+  }
+
+  /// `JavaOutput` constructor.
+  ///
+  /// @param javaInput the [Input], used to match up blank lines in the output
+  /// @param commentsHelper the [CommentsHelper], used to rewrite comments
   public JavaOutput(String lineSeparator, Input javaInput, CommentsHelper commentsHelper) {
+    this(lineSeparator, javaInput, commentsHelper, JavaOutput::spaces, CharSequence::length);
+  }
+
+  /// `JavaOutput` constructor.
+  ///
+  /// @param javaInput the [Input], used to match up blank lines in the output
+  /// @param commentsHelper the [CommentsHelper], used to rewrite comments
+  /// @param indentFunction function mapping a visual column indent to an indentation string
+  /// @param visualLength function returning the visual width of a string of indentation
+  public JavaOutput(
+      String lineSeparator,
+      Input javaInput,
+      CommentsHelper commentsHelper,
+      IntFunction<String> indentFunction,
+      ToIntFunction<CharSequence> visualLength) {
     this.lineSeparator = lineSeparator;
     this.javaInput = javaInput;
     this.commentsHelper = commentsHelper;
+    this.indentFunction = indentFunction;
+    this.visualLength = visualLength;
     kN = javaInput.getkN();
   }
 
@@ -179,10 +221,10 @@ public final class JavaOutput extends Output {
 
   @Override
   public void indent(int indent) {
-    spacesPending.append(Strings.repeat(" ", indent));
+    spacesPending.append(indentFunction.apply(indent));
   }
 
-  /** Flush any incomplete last line, then add the EOF token into our data structures. */
+  /// Flush any incomplete last line, then add the EOF token into our data structures.
   public void flush() {
     String lastLine = lineBuilder.toString();
     if (!CharMatcher.whitespace().matchesAllOf(lastLine)) {
@@ -204,13 +246,21 @@ public final class JavaOutput extends Output {
     return commentsHelper;
   }
 
-  /**
-   * Emit a list of {@link Replacement}s to convert from input to output.
-   *
-   * @return a list of {@link Replacement}s, sorted by start index, without overlaps
-   */
+  private static final CharMatcher NOT_WHITESPACE = CharMatcher.whitespace().negate();
+
+  /// Emit a list of [Replacement]s to convert from input to output.
+  ///
+  /// @return a list of [Replacement]s, sorted by start index, without overlaps
   public ImmutableList<Replacement> getFormatReplacements(RangeSet<Integer> iRangeSet0) {
-    ImmutableList.Builder<Replacement> result = ImmutableList.builder();
+    return getFormatReplacementsWithReindent(
+            iRangeSet0, /* reindent= */ false, /* blockScopes= */ ImmutableList.of())
+        .replacements();
+  }
+
+  /// Emit [Replacement]s and any input character ranges promoted for re-indentation.
+  FormatReplacements getFormatReplacementsWithReindent(
+      RangeSet<Integer> iRangeSet0, boolean reindent, ImmutableList<BlockScope> blockScopes) {
+    List<Replacement> result = new ArrayList<>();
     Map<Integer, Range<Integer>> kToJ = JavaOutput.makeKToIJ(this);
 
     // Expand the token ranges to align with re-formattable boundaries.
@@ -225,6 +275,12 @@ public final class JavaOutput extends Output {
       breakableRanges.add(range);
     }
 
+    RangeSet<Integer> promotedTokenRanges = TreeRangeSet.create();
+    if (reindent && !breakableRanges.isEmpty()) {
+      promoteReindentedChunks(iRangeSet, blockScopes, breakableRanges, kToJ, promotedTokenRanges);
+    }
+
+    RangeSet<Integer> reindentedCharRanges = TreeRangeSet.create();
     // Construct replacements for each reformatted region.
     for (Range<Integer> range : breakableRanges.asRanges()) {
 
@@ -297,7 +353,7 @@ public final class JavaOutput extends Output {
       }
       for (; i < getLineCount(); i++) {
         String after = getLine(i);
-        int idx = CharMatcher.whitespace().negate().indexIn(after);
+        int idx = NOT_WHITESPACE.indexIn(after);
         if (idx == -1) {
           // Write out trailing empty lines from the formatted output.
           replacement.append(lineSeparator);
@@ -311,16 +367,185 @@ public final class JavaOutput extends Output {
       }
 
       result.add(Replacement.create(replaceFrom, replaceTo, replacement.toString()));
+      if (promotedTokenRanges.intersects(range) && replaceFrom < replaceTo) {
+        reindentedCharRanges.add(Range.closedOpen(replaceFrom, replaceTo));
+      }
     }
-    return result.build();
+
+    return new FormatReplacements(
+        ImmutableList.copyOf(result), ImmutableRangeSet.copyOf(reindentedCharRanges));
   }
 
-  /**
-   * Expand a token range to start and end on acceptable boundaries for re-formatting.
-   *
-   * @param iRange the {@link Range} of tokens
-   * @return the expanded token range
-   */
+  private record ReindentChunk(Input.Tok startTok, Input.Tok endTok, Range<Integer> partialRange) {}
+
+  private static RangeSet<Integer> affectedBlockRanges(
+      RangeSet<Integer> requestedRanges, ImmutableList<BlockScope> blockScopes) {
+    RangeSet<Integer> affected = TreeRangeSet.create();
+    for (BlockScope scope : blockScopes) {
+      if (requestedRanges.contains(scope.openK()) || requestedRanges.contains(scope.closeK())) {
+        affected.add(Range.closed(scope.openK(), scope.closeK()));
+      }
+    }
+    return affected;
+  }
+
+  private void promoteReindentedChunks(
+      RangeSet<Integer> iRangeSet,
+      ImmutableList<BlockScope> blockScopes,
+      RangeSet<Integer> breakableRanges,
+      Map<Integer, Range<Integer>> kToJ,
+      RangeSet<Integer> promotedTokenRanges) {
+    RangeSet<Integer> affected = affectedBlockRanges(iRangeSet, blockScopes);
+    if (affected.isEmpty()) {
+      return;
+    }
+    String text = javaInput.getText();
+    // Iterate to a fixed point so chained blocks (e.g. `} else {`, `} catch (...) {`) whose
+    // header is promoted also activate their following block scope in the same pass.
+    // Guaranteed to terminate because `affected` monotonically grows by absorbing a finite
+    // number of `BlockScope` ranges, and `changed` is only set to true when a new range is added.
+    boolean changed;
+    do {
+      changed = false;
+      for (List<ReindentChunk> group :
+          reindentGroups(text, reindentChunks(breakableRanges, affected))) {
+        int wsEnd = group.getFirst().startTok().getPosition();
+        int wsStart = lineIndentStart(text, wsEnd);
+        if (wsStart < 0) {
+          continue;
+        }
+        int outIndent = groupOutputIndent(text, group, kToJ);
+        if (outIndent < 0) {
+          continue;
+        }
+        int delta = outIndent - visualLength.applyAsInt(text.subSequence(wsStart, wsEnd));
+        if (delta == 0) {
+          continue;
+        }
+        for (ReindentChunk chunk : group) {
+          Range<Integer> pr = chunk.partialRange();
+          Range<Integer> tokenRange = Range.closedOpen(pr.lowerEndpoint(), pr.upperEndpoint() + 1);
+          breakableRanges.add(tokenRange);
+          promotedTokenRanges.add(tokenRange);
+          for (BlockScope scope : blockScopes) {
+            if (tokenRange.contains(scope.openK()) || tokenRange.contains(scope.closeK())) {
+              Range<Integer> scopeRange = Range.closed(scope.openK(), scope.closeK());
+              if (!affected.encloses(scopeRange)) {
+                affected.add(scopeRange);
+                changed = true;
+              }
+            }
+          }
+        }
+      }
+    } while (changed);
+  }
+
+  private ImmutableList<ReindentChunk> reindentChunks(
+      RangeSet<Integer> breakableRanges, RangeSet<Integer> affected) {
+    ImmutableList.Builder<ReindentChunk> chunks = ImmutableList.builder();
+    for (Range<Integer> partialRange : partialFormatRanges.asRanges()) {
+      if (breakableRanges.contains(partialRange.lowerEndpoint())) {
+        continue;
+      }
+      Token startToken = javaInput.getToken(partialRange.lowerEndpoint());
+      if (!affected.contains(startToken.getTok().getIndex())) {
+        continue;
+      }
+      Token endToken = javaInput.getToken(partialRange.upperEndpoint());
+      for (Input.Tok tok : startToken.getToksBefore()) {
+        if (tok.isComment()) {
+          chunks.add(new ReindentChunk(tok, tok, partialRange));
+        }
+      }
+      if (startToken.getTok().getIndex() < javaInput.getkN()) {
+        chunks.add(new ReindentChunk(startToken.getTok(), endTok(endToken), partialRange));
+      }
+    }
+    return chunks.build();
+  }
+
+  /// Groups chunks that must be shifted together: each chunk after the first in a group starts on
+  /// the last line of the chunk before it.
+  private static ImmutableList<ImmutableList<ReindentChunk>> reindentGroups(
+      String text, List<ReindentChunk> chunks) {
+    ImmutableList.Builder<ImmutableList<ReindentChunk>> groups = ImmutableList.builder();
+    List<ReindentChunk> group = new ArrayList<>();
+    for (ReindentChunk chunk : chunks) {
+      if (!group.isEmpty()
+          && Newlines.containsBreaks(
+              text, chunkEnd(text, group.getLast()), chunk.startTok().getPosition())) {
+        groups.add(ImmutableList.copyOf(group));
+        group.clear();
+      }
+      group.add(chunk);
+    }
+    if (!group.isEmpty()) {
+      groups.add(ImmutableList.copyOf(group));
+    }
+    return groups.build();
+  }
+
+  /// Returns the formatted indentation of a group's first line: the smallest output indentation of
+  /// the chunks that start on that line, or `-1` if the first chunk has none.
+  private int groupOutputIndent(
+      String text, List<ReindentChunk> group, Map<Integer, Range<Integer>> kToJ) {
+    int firstLineStart = group.getFirst().startTok().getPosition();
+    int outIndent = outputIndent(group.getFirst().startTok(), kToJ);
+    if (outIndent < 0) {
+      return -1;
+    }
+    for (ReindentChunk chunk : group.subList(1, group.size())) {
+      if (Newlines.containsBreaks(text, firstLineStart, chunk.startTok().getPosition())) {
+        break;
+      }
+      int chunkOutIndent = outputIndent(chunk.startTok(), kToJ);
+      if (chunkOutIndent >= 0) {
+        outIndent = min(outIndent, chunkOutIndent);
+      }
+    }
+    return outIndent;
+  }
+
+  private static int chunkEnd(String text, ReindentChunk chunk) {
+    Input.Tok endTok = chunk.endTok();
+    return min(endTok.getPosition() + endTok.length(), text.length());
+  }
+
+  private static int lineIndentStart(String text, int pos) {
+    int wsStart = pos;
+    while (wsStart > 0 && isHorizontalWhitespace(text.charAt(wsStart - 1))) {
+      wsStart--;
+    }
+    return Newlines.isLineStart(text, wsStart) ? wsStart : -1;
+  }
+
+  private int outputIndent(Input.Tok tok, Map<Integer, Range<Integer>> kToJ) {
+    int k = tok.getIndex();
+    Range<Integer> jRange = kToJ.get(k);
+    if (jRange == null) {
+      return -1;
+    }
+    int jLine = jRange.lowerEndpoint();
+    if (jLine >= getLineCount() || getRanges(jLine).lowerEndpoint() != k) {
+      return -1;
+    }
+    String outLine = getLine(jLine);
+    int nonWs = NOT_WHITESPACE.indexIn(outLine);
+    if (nonWs == -1) {
+      return -1;
+    }
+    return visualLength.applyAsInt(outLine.subSequence(0, nonWs));
+  }
+
+  private static boolean isHorizontalWhitespace(char c) {
+    return c == ' ' || c == '\t';
+  }
+
+  /// Expand a token range to start and end on acceptable boundaries for re-formatting.
+  ///
+  /// @param iRange the [Range] of tokens
+  /// @return the expanded token range
   private Range<Integer> expandToBreakableRegions(Range<Integer> iRange) {
     // The original line range.
     int loTok = iRange.lowerEndpoint();
@@ -348,7 +573,7 @@ public final class JavaOutput extends Output {
     return writer.toString();
   }
 
-  /** The earliest non-whitespace Tok in the Token. */
+  /// The earliest non-whitespace Tok in the Token.
   public static Input.Tok startTok(Token token) {
     for (Input.Tok tok : token.getToksBefore()) {
       if (tok.getIndex() >= 0) {
@@ -358,7 +583,7 @@ public final class JavaOutput extends Output {
     return token.getTok();
   }
 
-  /** The last non-whitespace Tok in the Token. */
+  /// The last non-whitespace Tok in the Token.
   public static Input.Tok endTok(Token token) {
     for (int i = token.getToksAfter().size() - 1; i >= 0; i--) {
       Input.Tok tok = token.getToksAfter().get(i);
