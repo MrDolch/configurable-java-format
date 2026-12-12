@@ -62,12 +62,12 @@
     <dependency>
       <groupId>org.commonmark</groupId>
       <artifactId>commonmark</artifactId>
-      <version>0.29.0</version>
+      <version>0.33.0</version>
     </dependency>
     <dependency>
       <groupId>org.commonmark</groupId>
       <artifactId>commonmark-ext-gfm-tables</artifactId>
-      <version>0.28.0</version>
+      <version>0.33.0</version>
     </dependency>
 
     <!-- Test dependencies -->
@@ -76,19 +76,17 @@
       <artifactId>junit</artifactId>
     </dependency>
     <dependency>
+      <groupId>com.google.guava</groupId>
+      <artifactId>guava-testlib</artifactId>
+    </dependency>
+    <dependency>
       <groupId>com.google.truth</groupId>
       <artifactId>truth</artifactId>
     </dependency>
     <dependency>
-      <groupId>com.google.guava</groupId>
-      <artifactId>guava-testlib</artifactId>
-      <version>33.6.0-jre</version>
-      <scope>test</scope>
-    </dependency>
-    <dependency>
       <groupId>com.google.testing.compile</groupId>
       <artifactId>compile-testing</artifactId>
-      <version>0.23.0</version>
+      <version>0.24.0</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -199,7 +197,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId>
         <artifactId>build-helper-maven-plugin</artifactId>
-        <version>3.6.1</version>
+        <version>3.8.0</version>
         <executions>
           <execution>
             <id>add-source</id>
@@ -226,8 +224,15 @@
           <plugin>
             <groupId>org.graalvm.buildtools</groupId>
             <artifactId>native-maven-plugin</artifactId>
-            <version>1.1.2</version>
+            <version>1.1.20</version>
             <extensions>true</extensions>
+            <dependencies>
+              <dependency>
+                <groupId>org.apache.maven.shared</groupId>
+                <artifactId>maven-shared-utils</artifactId>
+                <version>3.5.0</version>
+              </dependency>
+            </dependencies>
             <executions>
               <execution>
                 <id>build-native</id>

@@ -25,6 +25,9 @@ import com.google.googlejavaformat.java.javadoc.Token.ListCloseTag;
 import com.google.googlejavaformat.java.javadoc.Token.ListItemCloseTag;
 import com.google.googlejavaformat.java.javadoc.Token.ListItemOpenTag;
 import com.google.googlejavaformat.java.javadoc.Token.ListOpenTag;
+import com.google.googlejavaformat.java.javadoc.Token.Literal;
+import com.google.googlejavaformat.java.javadoc.Token.MarkdownBlockQuoteClose;
+import com.google.googlejavaformat.java.javadoc.Token.MarkdownBlockQuoteOpen;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownCodeSpanEnd;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownCodeSpanStart;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownFencedCodeBlock;
@@ -32,6 +35,7 @@ import com.google.googlejavaformat.java.javadoc.Token.MarkdownTable;
 import com.google.googlejavaformat.java.javadoc.Token.ParagraphCloseTag;
 import com.google.googlejavaformat.java.javadoc.Token.ParagraphOpenTag;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.commonmark.ext.gfm.tables.TableBlock;
@@ -41,7 +45,9 @@ import org.commonmark.node.BulletList;
 import org.commonmark.node.Code;
 import org.commonmark.node.FencedCodeBlock;
 import org.commonmark.node.Heading;
+import org.commonmark.node.HtmlBlock;
 import org.commonmark.node.IndentedCodeBlock;
+import org.commonmark.node.Link;
 import org.commonmark.node.LinkReferenceDefinition;
 import org.commonmark.node.ListItem;
 import org.commonmark.node.Node;
@@ -50,18 +56,17 @@ import org.commonmark.node.Paragraph;
 import org.commonmark.node.ThematicBreak;
 import org.commonmark.parser.IncludeSourceSpans;
 import org.commonmark.parser.Parser;
+import org.commonmark.parser.SourceLines;
+import org.commonmark.parser.beta.LinkResult;
 
-/**
- * Determines the locations in a Markdown string where Markdown constructs occur. For example, if
- * position 10 in the string looks like {@code # Heading\n}, the {@code positionToToken} map will
- * contain an entry for 10 with a {@code HeaderOpenTag} token and an entry for (10 +
- * "#&nbsp;Heading".length()) with a {@code HeaderCloseTag} token. These locations can then be
- * inserted at the appropriate point in the stream of {@link Token} instances that the lexer
- * produces.
- *
- * <p>The text ({@Token#value()}) of these inserted tokens is mostly not added to the output, since
- * the original Markdown characters are treated as literals.
- */
+/// Determines the locations in a Markdown string where Markdown constructs occur. For example, if
+/// position 10 in the string looks like `# Heading\n`, the `positionToToken` map will contain an
+/// entry for 10 with a `HeaderOpenTag` token and an entry for (10 + "#&nbsp;Heading".length()) with
+/// a `HeaderCloseTag` token. These locations can then be inserted at the appropriate point in the
+/// stream of [Token] instances that the lexer produces.
+///
+/// The text ([Token#value()]) of these inserted tokens is mostly not added to the output, since the
+/// original Markdown characters are treated as literals.
 final class MarkdownPositions {
   final ImmutableListMultimap<Integer, Token> positionToToken;
 
@@ -95,7 +100,15 @@ final class MarkdownPositions {
       boolean alreadyVisitedChildren = false;
       switch (node) {
         case Heading heading -> visitHeading(heading);
-        case Paragraph paragraph -> addSpan(paragraph, PARAGRAPH_OPEN_TOKEN, PARAGRAPH_CLOSE_TOKEN);
+        case Paragraph paragraph -> {
+          // Do not insert blank lines after HTML comment blocks when the input had none.
+          if (!(paragraph.getPrevious() instanceof HtmlBlock htmlBlock
+              && htmlBlock.getLiteral().stripLeading().startsWith("<!--")
+              && paragraph.getSourceSpans().getFirst().getLineIndex()
+                  == htmlBlock.getSourceSpans().getLast().getLineIndex() + 1)) {
+            addSpan(paragraph, PARAGRAPH_OPEN_TOKEN, PARAGRAPH_CLOSE_TOKEN);
+          }
+        }
         case BulletList bulletList -> addSpan(bulletList, LIST_OPEN_TOKEN, LIST_CLOSE_TOKEN);
         case OrderedList orderedList -> addSpan(orderedList, LIST_OPEN_TOKEN, LIST_CLOSE_TOKEN);
         case ListItem listItem -> alreadyVisitedChildren = visitListItem(listItem);
@@ -105,8 +118,8 @@ final class MarkdownPositions {
           alreadyVisitedChildren = true;
         }
         case Code code -> visitCodeSpan(code);
-        case BlockQuote blockQuote ->
-            throw new UnsupportedOperationException("Block quotes not supported");
+        case CodeLink codeLink -> alreadyVisitedChildren = visitCodeLink(codeLink);
+        case BlockQuote blockQuote -> alreadyVisitedChildren = visitBlockQuote(blockQuote);
         case IndentedCodeBlock indentedCodeBlock ->
             throw new UnsupportedOperationException("Indented code blocks not supported");
         case ThematicBreak thematicBreak ->
@@ -123,23 +136,46 @@ final class MarkdownPositions {
 
     // Returns true if this method visited the children of the given ListItem.
     private boolean visitListItem(ListItem listItem) {
-      int startPosition = listItem.getSourceSpans().getFirst().getInputIndex();
-      Matcher matcher =
-          LIST_ITEM_START_PATTERN.matcher(input).region(startPosition, input.length());
+      return visitListItemOrBlockQuote(
+          listItem,
+          startPosition(listItem) + listItem.getMarkerIndent(),
+          LIST_ITEM_START_PATTERN,
+          ListItemOpenTag::new,
+          LIST_ITEM_CLOSE_TOKEN);
+    }
+
+    // Returns true if this method visited the children of the given BlockQuote.
+    private boolean visitBlockQuote(BlockQuote blockQuote) {
+      // CommonMark can include preceding indentation in the BlockQuote node.
+      int start = input.indexOf('>', startPosition(blockQuote));
+      return visitListItemOrBlockQuote(
+          blockQuote,
+          start,
+          BLOCKQUOTE_START_PATTERN,
+          MarkdownBlockQuoteOpen::new,
+          BLOCKQUOTE_CLOSE_TOKEN);
+    }
+
+    private boolean visitListItemOrBlockQuote(
+        Node node,
+        int start,
+        Pattern startPattern,
+        Function<String, Token> openTokenFactory,
+        Token closeToken) {
+      Matcher matcher = startPattern.matcher(input).region(start, endPosition(node));
       verify(matcher.lookingAt());
-      ListItemOpenTag openToken = new ListItemOpenTag(matcher.group(1));
-      addSpan(listItem, openToken, LIST_ITEM_CLOSE_TOKEN);
-      return switch (listItem.getFirstChild()) {
-        case Paragraph paragraph -> {
-          // A ListItem typically contains a Paragraph, but we don't want to visit that Paragraph
-          // because that would lead us to introduce a line break after the list introduction
-          // (the `-` or whatever). So we visit the children and siblings of the Paragraph instead.
-          visitNodeList(paragraph.getFirstChild());
-          visitNodeList(paragraph.getNext());
-          yield true;
-        }
-        default -> false;
-      };
+      Token openToken = openTokenFactory.apply(matcher.group(1));
+      addSpan(node, openToken, closeToken, matcher.start(1));
+      if (node.getFirstChild() instanceof Paragraph paragraph) {
+        // A ListItem or BlockQuote typically contains a Paragraph, but we don't want to visit that
+        // Paragraph because that would lead us to introduce a line break after the list or quote
+        // introduction (the `-` or whatever). So we visit the children and siblings of the
+        // Paragraph instead.
+        visitNodeList(paragraph.getFirstChild());
+        visitNodeList(paragraph.getNext());
+        return true;
+      }
+      return false;
     }
 
     private void visitHeading(Heading heading) {
@@ -197,28 +233,47 @@ final class MarkdownPositions {
       positionToToken.get(end - count).addFirst(new MarkdownCodeSpanEnd(backticks));
     }
 
-    /**
-     * Visits the given node and the other nodes that are reachable from it via the {@link
-     * Node#getNext()} references. Does nothing if {@code node} is null.
-     */
+    // Prevent wrapping inside JEP 467 reference link targets: a line break inside a shortcut link
+    // causes javac's MarkdownTransformer to misclassify it as @linkplain (rendering plain text
+    // instead of code font with the simplified label), and getRefSpan returns NOPOS for both
+    // shortcut and full reference links whose target spans multiple lines.
+    private boolean visitCodeLink(CodeLink link) {
+      if (link.labelStart < 0) {
+        positionToToken.get(startPosition(link)).addLast(new Literal(nodeString(link)));
+        return true;
+      }
+      verify(
+          input.charAt(link.labelStart) == '[',
+          "Expected '[' at label start %s in %s",
+          link.labelStart,
+          nodeString(link));
+      positionToToken
+          .get(link.labelStart)
+          .addLast(new Literal(input.substring(link.labelStart, endPosition(link))));
+      return false;
+    }
+
+    /// Visits the given node and the other nodes that are reachable from it via the
+    /// [Node#getNext()] references. Does nothing if `node` is null.
     private void visitNodeList(Node node) {
       for (; node != null; node = node.getNext()) {
         visit(node);
       }
     }
 
-    /**
-     * Adds tokens for the given node, {@code startToken} at the point where the node starts in the
-     * input, and {@code endToken} at the point where it ends. The {@code startToken} goes after any
-     * other tokens at that position and the {@code endToken} goes before any other tokens at that
-     * position. That reflects the structure. For example, at the start of a bullet list, the
-     * visitor we will translate this into {@link ListOpenTag} then {@link ListItemOpenTag} at the
-     * start position, and {@link ListItemCloseTag} then {@link ListCloseTag} (in that order) at the
-     * end position.
-     */
+    /// Adds tokens for the given node, `startToken` at the point where the node starts in the
+    /// input, and `endToken` at the point where it ends. The `startToken` goes after any other
+    /// tokens at that position and the `endToken` goes before any other tokens at that position.
+    /// That reflects the structure. For example, at the start of a bullet list, the visitor we will
+    /// translate this into [ListOpenTag] then [ListItemOpenTag] at the start position, and
+    /// [ListItemCloseTag] then [ListCloseTag] (in that order) at the end position.
     private void addSpan(Node node, Token startToken, Token endToken) {
+      addSpan(node, startToken, endToken, startPosition(node));
+    }
+
+    private void addSpan(Node node, Token startToken, Token endToken, int startPosition) {
       // We could write the first part more simply as a `put`, but we do it this way for symmetry.
-      positionToToken.get(startPosition(node)).addLast(startToken);
+      positionToToken.get(startPosition).addLast(startToken);
       positionToToken.get(endPosition(node)).addFirst(endToken);
     }
 
@@ -241,10 +296,42 @@ final class MarkdownPositions {
     return positionToToken.toString();
   }
 
+  private static final class CodeLink extends Link {
+    final int labelStart;
+
+    CodeLink(int labelStart) {
+      this.labelStart = labelStart;
+    }
+  }
+
+  private static final Pattern CODE_REFERENCE_PATTERN =
+      Pattern.compile(
+          "(?:[\\w$]+(?:\\.[\\w$]+)*/)?(?:"
+              + "(?:[\\w$]+(?:\\.[\\w$]+)*(?:<[\\w$.,?<>\\\\\\[\\]\\s]+>)?#[\\w$]+|#[\\w$]+|[\\w$]+)"
+              + "\\s*\\([\\w$.,?<>\\\\\\[\\]\\s]*\\)"
+              + "|[\\w$]+(?:\\.[\\w$]+)*<[\\w$.,?<>\\\\\\[\\]\\s]+>)",
+          Pattern.UNICODE_CHARACTER_CLASS);
+
   private static final Parser PARSER =
       Parser.builder()
           .includeSourceSpans(IncludeSourceSpans.BLOCKS_AND_INLINES)
           .extensions(ImmutableList.of(TablesExtension.create()))
+          .linkProcessor((linkInfo, scanner, context) -> {
+            if (linkInfo.destination() == null && linkInfo.marker() == null) {
+              String label = linkInfo.label();
+              String ref = label != null && !label.isEmpty() ? label : linkInfo.text(scanner);
+              if (CODE_REFERENCE_PATTERN.matcher(ref).matches()) {
+                int labelStart = -1;
+                if (label != null && !label.isEmpty()) {
+                  SourceLines labelSource =
+                      scanner.getSource(linkInfo.afterTextBracket(), scanner.position());
+                  labelStart = labelSource.getSourceSpans().getFirst().getInputIndex();
+                }
+                return LinkResult.wrapTextIn(new CodeLink(labelStart), scanner.position());
+              }
+            }
+            return LinkResult.none();
+          })
           .build();
 
   private static final HeaderOpenTag HEADER_OPEN_TOKEN = new HeaderOpenTag("");
@@ -254,9 +341,10 @@ final class MarkdownPositions {
   private static final ListOpenTag LIST_OPEN_TOKEN = new ListOpenTag("");
   private static final ListCloseTag LIST_CLOSE_TOKEN = new ListCloseTag("");
   private static final ListItemCloseTag LIST_ITEM_CLOSE_TOKEN = new ListItemCloseTag("");
+  private static final MarkdownBlockQuoteClose BLOCKQUOTE_CLOSE_TOKEN =
+      new MarkdownBlockQuoteClose("");
+  private static final Pattern BLOCKQUOTE_START_PATTERN = Pattern.compile("(> ?)");
 
-  // The leading \s here works around what appears to be a CommonMark bug. We shouldn't ever see
-  // space at the purported start of a list item?
   private static final Pattern LIST_ITEM_START_PATTERN =
-      Pattern.compile("(?:\\s*)((-|\\*|[0-9]+\\.)\\s)");
+      Pattern.compile("(([-+*]|[0-9]+[.)])[ \\t]?)");
 }

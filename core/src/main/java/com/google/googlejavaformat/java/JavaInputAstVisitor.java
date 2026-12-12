@@ -49,6 +49,7 @@ import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toList;
 
 import com.google.auto.value.AutoOneOf;
+import com.google.common.base.Enums;
 import com.google.common.base.MoreObjects;
 import com.google.common.base.Predicate;
 import com.google.common.base.Throwables;
@@ -74,14 +75,13 @@ import com.google.googlejavaformat.Doc.FillMode;
 import com.google.googlejavaformat.FormattingError;
 import com.google.googlejavaformat.Indent;
 import com.google.googlejavaformat.Input;
-import com.google.googlejavaformat.Newlines;
 import com.google.googlejavaformat.Op;
 import com.google.googlejavaformat.OpenOp;
-import com.google.googlejavaformat.OpsBuilder;
 import com.google.googlejavaformat.OpsBuilder.BlankLineWanted;
 import com.google.googlejavaformat.Output.BreakTag;
 import com.google.googlejavaformat.java.DimensionHelpers.SortedDims;
 import com.google.googlejavaformat.java.DimensionHelpers.TypeWithDims;
+import com.google.googlejavaformat.layout.LayoutBuilder;
 import com.sun.source.tree.AnnotatedTypeTree;
 import com.sun.source.tree.AnnotationTree;
 import com.sun.source.tree.ArrayAccessTree;
@@ -166,6 +166,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -174,16 +175,14 @@ import java.util.OptionalInt;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.Name;
 import org.jspecify.annotations.Nullable;
 
-/**
- * An AST visitor that builds a stream of {@link Op}s to format from the given {@link
- * CompilationUnitTree}.
- */
+/// An AST visitor that builds a stream of [Op]s to format from the given [CompilationUnitTree].
 class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
-  /** Direction for Annotations (usually VERTICAL). */
+  /// Direction for Annotations (usually VERTICAL).
   private enum Direction {
     VERTICAL,
     HORIZONTAL;
@@ -193,7 +192,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Whether to break or not. */
+  /// Whether to break or not.
   private enum BreakOrNot {
     YES,
     NO;
@@ -203,7 +202,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Whether to collapse empty blocks. */
+  /// Whether to collapse empty blocks.
   private enum CollapseEmptyOrNot {
     YES,
     NO;
@@ -217,13 +216,13 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Whether to allow leading blank lines in blocks. */
+  /// Whether to allow leading blank lines in blocks.
   private enum AllowLeadingBlankLine {
     YES,
     NO;
   }
 
-  /** Whether to allow trailing blank lines in blocks. */
+  /// Whether to allow trailing blank lines in blocks.
   private enum AllowTrailingBlankLine {
     YES,
     NO;
@@ -233,7 +232,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Whether to include braces. */
+  /// Whether to include braces.
   private enum BracesOrNot {
     YES,
     NO;
@@ -243,7 +242,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Whether these declarations are the first in the block. */
+  /// Whether these declarations are the first in the block.
   private enum FirstDeclarationsOrNot {
     YES,
     NO;
@@ -270,8 +269,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return result.build();
   }
 
-  private final OpsBuilder builder;
+  private final LayoutBuilder builder;
   private final ImmutableSet.Builder<Integer> markdownJavadocPositions;
+  private final ImmutableList.Builder<JavaOutput.BlockScope> blockScopes;
 
   private static final Indent.Const ZERO = Indent.Const.ZERO;
   private final int indentMultiplier;
@@ -297,31 +297,29 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return ImmutableList.of(Doc.Break.make(FillMode.FORCED, "", Indent.Const.ZERO, breakTag));
   }
 
-  /**
-   * Allow multi-line filling (of array initializers, argument lists, and boolean expressions) for
-   * items with length less than or equal to this threshold.
-   */
+  /// Allow multi-line filling (of array initializers, argument lists, and boolean expressions) for
+  /// items with length less than or equal to this threshold.
   private static final int MAX_ITEM_LENGTH_FOR_FILLING = 10;
 
-  /**
-   * The {@code Visitor} constructor.
-   *
-   * @param builder the {@link OpsBuilder}
-   */
+  /// The `Visitor` constructor.
+  ///
+  /// @param builder the [LayoutBuilder]
   JavaInputAstVisitor(
-      OpsBuilder builder,
+      LayoutBuilder builder,
       int indentMultiplier,
-      ImmutableSet.Builder<Integer> markdownJavadocPositions) {
+      ImmutableSet.Builder<Integer> markdownJavadocPositions,
+      ImmutableList.Builder<JavaOutput.BlockScope> blockScopes) {
     this.builder = builder;
     this.indentMultiplier = indentMultiplier;
     this.markdownJavadocPositions = markdownJavadocPositions;
+    this.blockScopes = blockScopes;
     minusTwo = Indent.Const.make(-2, indentMultiplier);
     minusFour = Indent.Const.make(-4, indentMultiplier);
     plusTwo = Indent.Const.make(+2, indentMultiplier);
     plusFour = Indent.Const.make(+4, indentMultiplier);
   }
 
-  /** A record of whether we have visited into an expression. */
+  /// A record of whether we have visited into an expression.
   private final Deque<Boolean> inExpression = new ArrayDeque<>(ImmutableList.of(false));
 
   private boolean inExpression() {
@@ -353,6 +351,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
   @Override
   public Void visitCompilationUnit(CompilationUnitTree node, Void unused) {
+    recordMarkdownJavadocPosition(node);
     boolean afterFirstToken = false;
     if (node.getPackageName() != null) {
       markForPartialFormat();
@@ -402,7 +401,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Skips over extra semicolons at the top-level, or in a class member declaration lists. */
+  /// Skips over extra semicolons at the top-level, or in a class member declaration lists.
   private void dropEmptyDeclarations() {
     if (builder.peekToken().equals(Optional.of(";"))) {
       while (builder.peekToken().equals(Optional.of(";"))) {
@@ -626,6 +625,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("assert");
     builder.space();
     builder.open(node.getDetail() == null ? ZERO : plusFour);
+    builder.fenceComments();
     scan(node.getCondition(), null);
     if (node.getDetail() != null) {
       builder.breakOp(" ");
@@ -700,6 +700,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
   @Override
   public Void visitNewClass(NewClassTree node, Void unused) {
+    visitNewClass(node, ZERO);
+    return null;
+  }
+
+  private void visitNewClass(NewClassTree node, Indent huggedPlusIndent) {
     sync(node);
     builder.open(ZERO);
     if (node.getEnclosingExpression() != null) {
@@ -717,13 +722,16 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       visitAnnotations(annotations, BreakOrNot.NO, BreakOrNot.YES);
     }
     scan(node.getIdentifier(), null);
-    addArguments(node.getArguments(), plusFour);
+    addArguments(
+        node.getArguments(),
+        plusFour,
+        huggedPlusIndent,
+        /* allowBlockLambdaHug= */ node.getClassBody() == null);
     builder.close();
     if (node.getClassBody() != null) {
       addBodyDeclarations(
           node.getClassBody().getMembers(), BracesOrNot.YES, FirstDeclarationsOrNot.YES);
     }
-    return null;
   }
 
   @Override
@@ -794,6 +802,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("for");
     builder.space();
     token("(");
+    builder.headerStart();
     builder.open(ZERO);
     visitToDeclare(
         DeclarationKind.NONE,
@@ -803,6 +812,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         ":",
         /* trailing= */ Optional.empty());
     builder.close();
+    builder.headerEnd();
     token(")");
     builder.close();
     visitStatement(
@@ -814,6 +824,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
   }
 
   private void visitEnumConstantDeclaration(VariableTree enumConstant) {
+    recordMarkdownJavadocPosition(enumConstant);
     for (AnnotationTree annotation : enumConstant.getModifiers().getAnnotations()) {
       scan(annotation, null);
       builder.forcedBreak();
@@ -824,7 +835,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       builder.guessToken("(");
       builder.guessToken(")");
     } else {
-      addArguments(init.getArguments(), plusFour);
+      addArguments(
+          init.getArguments(),
+          plusFour,
+          ZERO,
+          /* allowBlockLambdaHug= */ init.getClassBody() == null);
     }
     if (init.getClassBody() != null) {
       addBodyDeclarations(
@@ -864,6 +879,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
     builder.space();
     tokenBreakTrailingComment("{", plusTwo);
+    int openK = lastTokenIndex();
     ArrayList<VariableTree> enumConstants = new ArrayList<>();
     ArrayList<Tree> members = new ArrayList<>();
     for (Tree member : node.getMembers()) {
@@ -919,6 +935,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       builder.close();
       if (builder.peekToken().equals(Optional.of(";"))) {
         builder.open(plusTwo);
+        builder.fenceComments();
         token(";");
         builder.forcedBreak();
         dropEmptyDeclarations();
@@ -928,7 +945,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       addBodyDeclarations(members, BracesOrNot.NO, FirstDeclarationsOrNot.NO);
       builder.forcedBreak();
       builder.blankLineWanted(BlankLineWanted.NO);
+      markForPartialFormat();
       token("}", plusTwo);
+      recordBlockScope(openK);
       builder.close();
     }
     builder.guessToken(";");
@@ -1078,7 +1097,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("for");
     builder.space();
     token("(");
+    builder.headerStart();
     builder.open(plusFour);
+    builder.fenceComments();
     builder.open(
         node.getInitializer().size() > 1
                 && node.getInitializer().get(0).getKind() == Tree.Kind.EXPRESSION_STATEMENT
@@ -1131,6 +1152,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       builder.space();
     }
     builder.close();
+    builder.headerEnd();
     token(")");
     visitStatement(
         node.getStatement(),
@@ -1172,7 +1194,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       token("if");
       builder.space();
       token("(");
+      builder.headerStart();
       scan(skipParen(expressions.get(i)), null);
+      builder.headerEnd();
       token(")");
       // An empty block can collapse to "{}" if there are no if/else or else clauses
       boolean onlyClause = expressionsN == 1 && node.getElseStatement() == null;
@@ -1359,6 +1383,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
     builder.space();
     builder.op("->");
+    markHugPoint(node);
     builder.open(statementBody ? ZERO : plusFour);
     if (statementBody) {
       builder.space();
@@ -1473,16 +1498,55 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return null;
   }
 
+  private record MethodReturnType(Tree baseType, Deque<List<? extends AnnotationTree>> dims) {}
+
+  private record MethodHeader(
+      List<AnnotationTree> typeAnnotations,
+      List<? extends AnnotationTree> returnTypeAnnotations,
+      @Nullable MethodReturnType returnType) {}
+
   @Override
   public Void visitMethod(MethodTree node, Void unused) {
     recordMarkdownJavadocPosition(node);
     sync(node);
-    List<? extends AnnotationTree> annotations = node.getModifiers().getAnnotations();
-    List<? extends AnnotationTree> returnTypeAnnotations = ImmutableList.of();
-
     boolean isRecordConstructor =
         (((JCMethodDecl) node).mods.flags & COMPACT_RECORD_CONSTRUCTOR)
             == COMPACT_RECORD_CONSTRUCTOR;
+
+    MethodHeader header = visitMethodModifiers(node);
+
+    builder.open(plusFour);
+    BreakTag breakBeforeName = genSym();
+    BreakTag breakBeforeType = genSym();
+    builder.open(ZERO);
+    visitMethodNameAndReturnType(
+        node, isRecordConstructor, header, breakBeforeType, breakBeforeName);
+    builder.close();
+
+    builder.open(Indent.If.make(breakBeforeName, plusFour, ZERO));
+    builder.open(Indent.If.make(breakBeforeType, plusFour, ZERO));
+    builder.open(ZERO);
+    visitMethodParametersAndClauses(node, isRecordConstructor, header.returnType());
+    builder.close();
+    builder.close();
+    builder.close();
+    if (node.getBody() == null) {
+      token(";");
+      builder.close();
+    } else {
+      builder.space();
+      builder.token("{", Doc.Token.RealOrImaginary.REAL, plusTwo, Optional.of(plusTwo));
+      int openK = lastTokenIndex();
+      builder.close();
+      methodBody(node);
+      recordBlockScope(openK);
+    }
+    return null;
+  }
+
+  private MethodHeader visitMethodModifiers(MethodTree node) {
+    List<? extends AnnotationTree> annotations = node.getModifiers().getAnnotations();
+    List<? extends AnnotationTree> returnTypeAnnotations = ImmutableList.of();
 
     if (!node.getTypeParameters().isEmpty() && !annotations.isEmpty()) {
       int typeParameterStart = getStartPosition(node.getTypeParameters().get(0));
@@ -1509,140 +1573,107 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       typeAnnotations = ImmutableList.of();
     }
 
-    Tree baseReturnType = null;
-    Deque<List<? extends AnnotationTree>> dims = null;
+    MethodReturnType returnType = null;
     if (node.getReturnType() != null) {
       TypeWithDims extractedDims =
           DimensionHelpers.extractDims(node.getReturnType(), SortedDims.YES);
-      baseReturnType = extractedDims.node();
-      dims = new ArrayDeque<>(extractedDims.dims());
+      returnType =
+          new MethodReturnType(extractedDims.node(), new ArrayDeque<>(extractedDims.dims()));
     } else {
       verticalAnnotations(typeAnnotations);
       typeAnnotations = ImmutableList.of();
     }
+    return new MethodHeader(typeAnnotations, returnTypeAnnotations, returnType);
+  }
 
-    builder.open(plusFour);
-    BreakTag breakBeforeName = genSym();
-    BreakTag breakBeforeType = genSym();
-    builder.open(ZERO);
-    {
-      boolean afterFirstToken = false;
-      if (!typeAnnotations.isEmpty()) {
-        visitAnnotations(typeAnnotations, BreakOrNot.NO, BreakOrNot.NO);
-        afterFirstToken = true;
-      }
-      if (!node.getTypeParameters().isEmpty()) {
-        if (afterFirstToken) {
-          builder.breakToFill(" ");
-        }
-        token("<");
-        typeParametersRest(node.getTypeParameters(), plusFour);
-        afterFirstToken = true;
-      }
-
-      boolean openedNameAndTypeScope = false;
-      // constructor-like declarations that don't match the name of the enclosing class are
-      // parsed as method declarations with a null return type
-      if (baseReturnType != null) {
-        if (afterFirstToken) {
-          builder.breakOp(INDEPENDENT, " ", ZERO, Optional.of(breakBeforeType));
-        } else {
-          afterFirstToken = true;
-        }
-        if (!openedNameAndTypeScope) {
-          builder.open(make(breakBeforeType, plusFour, ZERO));
-          openedNameAndTypeScope = true;
-        }
-        builder.open(ZERO);
-        if (!returnTypeAnnotations.isEmpty()) {
-          visitAnnotations(returnTypeAnnotations, BreakOrNot.NO, BreakOrNot.NO);
-          builder.breakOp(" ");
-        }
-        scan(baseReturnType, null);
-        maybeAddDims(dims);
-        builder.close();
-      }
+  private void visitMethodNameAndReturnType(
+      MethodTree node,
+      boolean isRecordConstructor,
+      MethodHeader header,
+      BreakTag breakBeforeType,
+      BreakTag breakBeforeName) {
+    boolean afterFirstToken = false;
+    if (!header.typeAnnotations().isEmpty()) {
+      visitAnnotations(header.typeAnnotations(), BreakOrNot.NO, BreakOrNot.NO);
+      afterFirstToken = true;
+    }
+    if (!node.getTypeParameters().isEmpty()) {
       if (afterFirstToken) {
-        builder.breakOp(Doc.FillMode.INDEPENDENT, " ", ZERO, Optional.of(breakBeforeName));
-      } else {
-        afterFirstToken = true;
+        builder.breakToFill(" ");
       }
-      if (!openedNameAndTypeScope) {
-        builder.open(ZERO);
-        openedNameAndTypeScope = true;
+      token("<");
+      typeParametersRest(node.getTypeParameters(), plusFour);
+      afterFirstToken = true;
+    }
+
+    // constructor-like declarations that don't match the name of the enclosing class are
+    // parsed as method declarations with a null return type
+    if (header.returnType() != null) {
+      if (afterFirstToken) {
+        builder.breakOp(INDEPENDENT, " ", ZERO, Optional.of(breakBeforeType));
       }
-      String name = node.getName().toString();
-      if (name.equals("<init>")) {
-        name = builder.peekToken().get();
+      builder.open(make(breakBeforeType, plusFour, ZERO));
+      builder.open(ZERO);
+      if (!header.returnTypeAnnotations().isEmpty()) {
+        visitAnnotations(header.returnTypeAnnotations(), BreakOrNot.NO, BreakOrNot.NO);
+        builder.breakOp(" ");
       }
-      token(name);
-      if (!isRecordConstructor) {
-        token("(");
+      scan(header.returnType().baseType(), null);
+      maybeAddDims(header.returnType().dims());
+      builder.close();
+      builder.breakOp(INDEPENDENT, " ", ZERO, Optional.of(breakBeforeName));
+    } else {
+      if (afterFirstToken) {
+        builder.breakOp(INDEPENDENT, " ", ZERO, Optional.of(breakBeforeName));
       }
-      // end of name and type scope
+      builder.open(ZERO);
+    }
+    String name = node.getName().toString();
+    if (name.equals("<init>")) {
+      name = builder.peekToken().get();
+    }
+    token(name);
+    if (!isRecordConstructor) {
+      token("(");
+    }
+    // end of name and type scope
+    builder.close();
+  }
+
+  private void visitMethodParametersAndClauses(
+      MethodTree node, boolean isRecordConstructor, @Nullable MethodReturnType returnType) {
+    if (!isRecordConstructor) {
+      if (!node.getParameters().isEmpty() || node.getReceiverParameter() != null) {
+        // Break before args.
+        builder.breakToFill("");
+        visitFormals(Optional.ofNullable(node.getReceiverParameter()), node.getParameters());
+      }
+      token(")");
+    }
+    if (returnType != null) {
+      maybeAddDims(returnType.dims());
+    }
+    if (!node.getThrows().isEmpty()) {
+      builder.breakToFill(" ");
+      builder.open(plusFour);
+      visitThrowsClause(node.getThrows());
       builder.close();
     }
-    builder.close();
-
-    builder.open(Indent.If.make(breakBeforeName, plusFour, ZERO));
-    builder.open(Indent.If.make(breakBeforeType, plusFour, ZERO));
-    builder.open(ZERO);
-    {
-      if (!isRecordConstructor) {
-        if (!node.getParameters().isEmpty() || node.getReceiverParameter() != null) {
-          // Break before args.
-          builder.breakToFill("");
-          visitFormals(Optional.ofNullable(node.getReceiverParameter()), node.getParameters());
-        }
-        token(")");
-      }
-      if (dims != null) {
-        maybeAddDims(dims);
-      }
-      if (!node.getThrows().isEmpty()) {
+    if (node.getDefaultValue() != null) {
+      builder.space();
+      token("default");
+      if (node.getDefaultValue().getKind() == Tree.Kind.NEW_ARRAY) {
+        builder.open(minusFour);
+        builder.space();
+        scan(node.getDefaultValue(), null);
+        builder.close();
+      } else {
+        builder.open(ZERO);
         builder.breakToFill(" ");
-        builder.open(plusFour);
-        {
-          visitThrowsClause(node.getThrows());
-        }
+        scan(node.getDefaultValue(), null);
         builder.close();
       }
-      if (node.getDefaultValue() != null) {
-        builder.space();
-        token("default");
-        if (node.getDefaultValue().getKind() == Tree.Kind.NEW_ARRAY) {
-          builder.open(minusFour);
-          {
-            builder.space();
-            scan(node.getDefaultValue(), null);
-          }
-          builder.close();
-        } else {
-          builder.open(ZERO);
-          {
-            builder.breakToFill(" ");
-            scan(node.getDefaultValue(), null);
-          }
-          builder.close();
-        }
-      }
     }
-    builder.close();
-    builder.close();
-    builder.close();
-    if (node.getBody() == null) {
-      token(";");
-    } else {
-      builder.space();
-      builder.token("{", Doc.Token.RealOrImaginary.REAL, plusTwo, Optional.of(plusTwo));
-    }
-    builder.close();
-
-    if (node.getBody() != null) {
-      methodBody(node);
-    }
-
-    return null;
   }
 
   private void methodBody(MethodTree node) {
@@ -1671,23 +1702,21 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return null;
   }
 
-  /**
-   * Special-cases log statements, to output:
-   *
-   * <pre>{@code
-   * logger.atInfo().log(
-   *     "Number of foos: %d, foos.size());
-   * }</pre>
-   *
-   * <p>Instead of:
-   *
-   * <pre>{@code
-   * logger
-   *     .atInfo()
-   *     .log(
-   *         "Number of foos: %d, foos.size());
-   * }</pre>
-   */
+  /// Special-cases log statements, to output:
+  ///
+  /// ```
+  /// logger.atInfo().log(
+  ///     "Number of foos: %d, foos.size());
+  /// ```
+  ///
+  /// Instead of:
+  ///
+  /// ```
+  /// logger
+  ///     .atInfo()
+  ///     .log(
+  ///         "Number of foos: %d, foos.size());
+  /// ```
   private boolean handleLogStatement(MethodInvocationTree node) {
     Name methodName = getMethodName(node);
     if (!methodName.contentEquals("log") && !methodName.contentEquals("logVarargs")) {
@@ -1759,21 +1788,8 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
   public Void visitLiteral(LiteralTree node, Void unused) {
     sync(node);
     String sourceForNode = getSourceForNode(node, getCurrentPath());
-    if (sourceForNode.startsWith("\"\"\"")) {
-      String separator = Newlines.guessLineSeparator(sourceForNode);
-      ImmutableList<String> initialLines = sourceForNode.lines().collect(toImmutableList());
-      String stripped = initialLines.stream().skip(1).collect(joining(separator)).stripIndent();
-      // Use the last line of the text block to determine if it is deindented to column 0, by
-      // comparing the length of the line in the input source with the length after processing
-      // the text block contents with stripIndent().
-      boolean deindent =
-          getLast(initialLines).stripTrailing().length()
-              == Streams.findLast(stripped.lines()).orElseThrow().stripTrailing().length();
-      if (deindent) {
-        Indent indent = Indent.Const.make(Integer.MIN_VALUE / indentMultiplier, indentMultiplier);
-        builder.breakOp(indent);
-      }
-      token(sourceForNode);
+    if (sourceForNode.startsWith(TEXT_BLOCK_DELIMITER)) {
+      visitTextBlock(sourceForNode);
       return null;
     }
     if (isUnaryMinusLiteral(sourceForNode)) {
@@ -1782,6 +1798,39 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
     token(sourceForNode);
     return null;
+  }
+
+  private static final String TEXT_BLOCK_DELIMITER = "\"\"\"";
+
+  private void visitTextBlock(String sourceForNode) {
+    // Find the source code of the text block with incidental whitespace removed.
+    // The first line of the text block is always """, and it does not affect incidental
+    // whitespace.
+    ImmutableList<String> initialLines = sourceForNode.lines().collect(toImmutableList());
+    String stripped = initialLines.stream().skip(1).collect(joining("\n")).stripIndent();
+    ImmutableList<String> strippedLines = stripped.lines().collect(toImmutableList());
+    String lastLine = getLast(strippedLines);
+    // Use the last line of the text block to determine if it is deindented to column 0, by
+    // comparing the length of the line in the input source with the length after processing
+    // the text block contents with stripIndent().
+    boolean deindent = getLast(initialLines).stripTrailing().length() == lastLine.length();
+    if (deindent) {
+      Indent indent = Indent.Const.make(Integer.MIN_VALUE / indentMultiplier, indentMultiplier);
+      builder.breakOp(indent);
+    }
+    ImmutableList.Builder<String> lines = ImmutableList.builder();
+    lines.add(initialLines.get(0).stripTrailing());
+    lines.addAll(strippedLines.subList(0, strippedLines.size() - 1));
+    String withoutDelimiter =
+        lastLine.substring(0, lastLine.length() - TEXT_BLOCK_DELIMITER.length()).stripTrailing();
+    if (!withoutDelimiter.isEmpty()) {
+      lines.add(withoutDelimiter + '\\');
+    }
+    // If the trailing line is just """, indenting it more than the prefix of incidental
+    // whitespace has no effect, and results in a javac text-blocks warning that 'trailing
+    // white space will be removed'.
+    lines.add(TEXT_BLOCK_DELIMITER);
+    builder.multilineToken(sourceForNode, lines.build());
   }
 
   // A negative numeric literal -n is usually represented as unary minus on n,
@@ -2035,10 +2084,13 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("switch");
     builder.space();
     token("(");
+    builder.headerStart();
     scan(skipParen(expression), null);
+    builder.headerEnd();
     token(")");
     builder.space();
     tokenBreakTrailingComment("{", plusTwo);
+    int openK = lastTokenIndex();
     builder.blankLineWanted(BlankLineWanted.NO);
     builder.open(plusTwo);
     boolean afterFirstToken = false;
@@ -2052,7 +2104,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
     builder.forcedBreak();
     builder.blankLineWanted(BlankLineWanted.NO);
+    if (!cases.isEmpty()) {
+      markForPartialFormat();
+    }
     token("}", plusFour);
+    recordBlockScope(openK);
   }
 
   @Override
@@ -2061,10 +2117,12 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("synchronized");
     builder.space();
     token("(");
+    builder.headerStart();
     builder.open(plusFour);
     builder.breakOp();
     scan(skipParen(node.getExpression()), null);
     builder.close();
+    builder.headerEnd();
     token(")");
     builder.space();
     scan(node.getBlock(), null);
@@ -2089,7 +2147,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.space();
     if (!node.getResources().isEmpty()) {
       token("(");
+      builder.headerStart();
       builder.open(node.getResources().size() > 1 ? plusFour : ZERO);
+      builder.fenceComments();
       boolean afterFirstToken = false;
       for (Tree resource : node.getResources()) {
         if (afterFirstToken) {
@@ -2125,6 +2185,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       }
       token(")");
       builder.close();
+      builder.headerEnd();
       builder.space();
     }
     // An empty try-with-resources body can collapse to "{}" if there are no trailing catch or
@@ -2234,7 +2295,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token("while");
     builder.space();
     token("(");
+    builder.headerStart();
     scan(skipParen(node.getCondition()), null);
+    builder.headerEnd();
     token(")");
     visitStatement(
         node.getStatement(),
@@ -2263,7 +2326,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
   // Helper methods.
 
-  /** Helper method for annotations. */
+  /// Helper method for annotations.
   private void visitAnnotations(
       List<? extends AnnotationTree> annotations, BreakOrNot breakBefore, BreakOrNot breakAfter) {
     if (!annotations.isEmpty()) {
@@ -2292,7 +2355,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /** Helper method for blocks. */
+  /// Helper method for blocks.
   private void visitBlock(
       BlockTree node,
       CollapseEmptyOrNot collapseEmptyOrNot,
@@ -2316,6 +2379,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       builder.open(ZERO);
       builder.open(plusTwo);
       tokenBreakTrailingComment("{", plusTwo);
+      int openK = lastTokenIndex();
       if (allowLeadingBlankLine == AllowLeadingBlankLine.NO) {
         builder.blankLineWanted(BlankLineWanted.NO);
       } else {
@@ -2332,10 +2396,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       }
       markForPartialFormat();
       token("}", plusTwo);
+      recordBlockScope(openK);
     }
   }
 
-  /** Helper method for statements. */
+  /// Helper method for statements.
   private void visitStatement(
       StatementTree node,
       CollapseEmptyOrNot collapseEmptyOrNot,
@@ -2387,7 +2452,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     verticalAnnotations(typeAnnotations);
   }
 
-  /** Output combined modifiers and annotations and the trailing break. */
+  /// Output combined modifiers and annotations and the trailing break.
   private void visitAndBreakModifiers(
       ModifiersTree modifiers,
       Direction annotationDirection,
@@ -2402,7 +2467,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     throw new IllegalStateException("expected manual descent into modifiers");
   }
 
-  /** Output combined modifiers and annotations and returns the trailing break. */
+  /// Output combined modifiers and annotations and returns the trailing break.
   @CheckReturnValue
   private ImmutableList<AnnotationTree> visitModifiers(
       ModifiersTree modifiersTree,
@@ -2477,7 +2542,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return splitModifiers.typeAnnotations();
   }
 
-  /** Represents an annotation or a modifier in a {@link ModifiersTree}. */
+  /// Represents an annotation or a modifier in a [ModifiersTree].
   @AutoOneOf(AnnotationOrModifier.Kind.class)
   abstract static class AnnotationOrModifier implements Comparable<AnnotationOrModifier> {
     enum Kind {
@@ -2523,14 +2588,12 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /**
-   * The modifiers annotations for a declaration, grouped in to a prefix that contains all of the
-   * declaration annotations and modifiers, and a suffix of type annotations.
-   *
-   * <p>For examples like {@code @Deprecated public @Nullable Foo foo();}, this allows us to format
-   * {@code @Deprecated public} as declaration modifiers, and {@code @Nullable} as a type annotation
-   * on the return type.
-   */
+  /// The modifiers annotations for a declaration, grouped in to a prefix that contains all of the
+  /// declaration annotations and modifiers, and a suffix of type annotations.
+  ///
+  /// For examples like `@Deprecated public @Nullable Foo foo();`, this allows us to format
+  /// `@Deprecated public` as declaration modifiers, and `@Nullable` as a type annotation on the
+  /// return type.
   private record DeclarationModifiersAndTypeAnnotations(
       ImmutableList<AnnotationOrModifier> declarationModifiers,
       ImmutableList<AnnotationTree> typeAnnotations) {
@@ -2554,13 +2617,12 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /**
-   * Examines the token stream to convert the modifiers for a declaration into a {@link
-   * DeclarationModifiersAndTypeAnnotations}.
-   */
+  /// Examines the token stream to convert the modifiers for a declaration into a
+  /// [DeclarationModifiersAndTypeAnnotations].
   private DeclarationModifiersAndTypeAnnotations splitModifiers(
       ModifiersTree modifiersTree, List<? extends AnnotationTree> annotations) {
-    if (annotations.isEmpty() && !isModifier(builder.peekToken().get())) {
+    Set<Modifier> flags = modifiersTree.getFlags();
+    if (annotations.isEmpty() && !isModifier(builder.peekToken().get(), flags)) {
       return DeclarationModifiersAndTypeAnnotations.empty();
     }
     RangeSet<Integer> annotationRanges = TreeRangeSet.create();
@@ -2575,7 +2637,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
             (Input.Tok tok) ->
                 // ModifiersTree end position information isn't reliable, so scan tokens as long as
                 // we're seeing annotations or modifiers
-                annotationRanges.contains(tok.getPosition()) || isModifier(tok.getText()));
+                annotationRanges.contains(tok.getPosition()) || isModifier(tok.getText(), flags));
     ImmutableList<AnnotationOrModifier> modifiers =
         ImmutableList.copyOf(
             Streams.concat(
@@ -2625,24 +2687,29 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     };
   }
 
-  private static boolean isModifier(String token) {
+  private static final @Nullable Modifier VALUE_MODIFIER =
+      Enums.getIfPresent(Modifier.class, "VALUE").orNull();
+
+  private static boolean isModifier(String token, Set<Modifier> flags) {
+    if (flags.isEmpty()) {
+      return false;
+    }
     return switch (token) {
-      case "public",
-          "protected",
-          "private",
-          "abstract",
-          "static",
-          "final",
-          "transient",
-          "volatile",
-          "synchronized",
-          "native",
-          "strictfp",
-          "default",
-          "sealed",
-          "non",
-          "-" ->
-          true;
+      case "public" -> flags.contains(Modifier.PUBLIC);
+      case "protected" -> flags.contains(Modifier.PROTECTED);
+      case "private" -> flags.contains(Modifier.PRIVATE);
+      case "abstract" -> flags.contains(Modifier.ABSTRACT);
+      case "static" -> flags.contains(Modifier.STATIC);
+      case "final" -> flags.contains(Modifier.FINAL);
+      case "transient" -> flags.contains(Modifier.TRANSIENT);
+      case "volatile" -> flags.contains(Modifier.VOLATILE);
+      case "synchronized" -> flags.contains(Modifier.SYNCHRONIZED);
+      case "native" -> flags.contains(Modifier.NATIVE);
+      case "strictfp" -> flags.contains(Modifier.STRICTFP);
+      case "default" -> flags.contains(Modifier.DEFAULT);
+      case "sealed" -> flags.contains(Modifier.SEALED) || flags.contains(Modifier.NON_SEALED);
+      case "non", "-" -> flags.contains(Modifier.NON_SEALED);
+      case "value" -> VALUE_MODIFIER != null && flags.contains(VALUE_MODIFIER);
       default -> false;
     };
   }
@@ -2652,7 +2719,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     throw new IllegalStateException("expected manual descent into catch trees");
   }
 
-  /** Helper method for {@link CatchTree}s. */
+  /// Helper method for [CatchTree]s.
   private void visitCatchClause(CatchTree node, AllowTrailingBlankLine allowTrailingBlankLine) {
     sync(node);
     builder.space();
@@ -2660,6 +2727,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.space();
     token("(");
     builder.open(plusFour);
+    builder.fenceComments();
     VariableTree ex = node.getParameter();
     if (ex.getType().getKind() == UNION_TYPE) {
       builder.open(ZERO);
@@ -2679,7 +2747,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         node.getBlock(), CollapseEmptyOrNot.NO, AllowLeadingBlankLine.YES, allowTrailingBlankLine);
   }
 
-  /** Formats a union type declaration in a catch clause. */
+  /// Formats a union type declaration in a catch clause.
   private void visitUnionType(VariableTree declaration) {
     UnionTypeTree type = (UnionTypeTree) declaration.getType();
     builder.open(ZERO);
@@ -2719,7 +2787,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /** Accumulate the operands and operators. */
+  /// Accumulate the operands and operators.
   private static void walkInfix(
       int precedence,
       ExpressionTree expression,
@@ -2823,6 +2891,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     } else {
       builder.open(plusTwo);
       token("{");
+      int openK = lastTokenIndex();
       builder.forcedBreak();
       Optional<Tree.Kind> previousDirective = Optional.empty();
       for (DirectiveTree directiveTree : node.getDirectives()) {
@@ -2837,7 +2906,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       }
       builder.close();
       builder.forcedBreak();
+      markForPartialFormat();
       token("}");
+      recordBlockScope(openK);
     }
     return null;
   }
@@ -2918,7 +2989,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return null;
   }
 
-  /** Helper method for import declarations, names, and qualified names. */
+  /// Helper method for import declarations, names, and qualified names.
   private void visitName(Tree node) {
     Deque<Name> stack = new ArrayDeque<>();
     while (node instanceof MemberSelectTree memberSelectTree) {
@@ -2968,7 +3039,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         typeWithDims);
   }
 
-  /** Does not omit the leading {@code "<"}, which should be associated with the type name. */
+  /// Does not omit the leading `"<"`, which should be associated with the type name.
   private void typeParametersRest(
       List<? extends TypeParameterTree> typeParameters, Indent plusIndent) {
     builder.open(plusIndent);
@@ -2990,11 +3061,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
   /** Collapse chains of {@code .} operators, across multiple {@link ASTNode} types. */
 
-  /**
-   * Output a "." node.
-   *
-   * @param node0 the "." node
-   */
+  /// Output a "." node.
+  ///
+  /// @param node0 the "." node
   private void visitDot(ExpressionTree node0) {
     ExpressionTree node = node0;
 
@@ -3038,7 +3107,15 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         token(".");
       } else {
         builder.open(plusFour);
-        scan(getArrayBase(node), null);
+        ExpressionTree base = getArrayBase(node);
+        if (!stack.isEmpty() && base instanceof NewClassTree newClass) {
+          // Constructor calls starting a chain with trailing dereferences (e.g.
+          // `new Thread(() -> { ... }).start()`) stay on the first line, so indent a hugged
+          // lambda argument by an extra +4 to distinguish it from the trailing dereferences.
+          visitNewClass(newClass, plusFour);
+        } else {
+          scan(base, null);
+        }
         builder.breakOp();
         needDot = true;
       }
@@ -3114,12 +3191,10 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /**
-   * Output a "regular" chain of dereferences, possibly in builder-style. Break before every dot.
-   *
-   * @param items in the chain
-   * @param needDot whether a leading dot is needed
-   */
+  /// Output a "regular" chain of dereferences, possibly in builder-style. Break before every dot.
+  ///
+  /// @param items in the chain
+  /// @param needDot whether a leading dot is needed
   private void visitRegularDot(List<ExpressionTree> items, boolean needDot) {
     boolean trailingDereferences = items.size() > 1;
     boolean needDot0 = needDot;
@@ -3130,10 +3205,13 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     // chain starts with another expression
     int minLength = indentMultiplier * 4;
     int length = needDot0 ? minLength : 0;
-    for (ExpressionTree e : items) {
+    boolean hasBroken = needDot0;
+    for (int i = 0; i < items.size(); i++) {
+      ExpressionTree e = items.get(i);
       if (needDot) {
         if (length > minLength) {
           builder.breakOp(FillMode.UNIFIED, "", ZERO);
+          hasBroken = true;
         }
         token(".");
         length++;
@@ -3141,9 +3219,13 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       if (!fillFirstArgument(e, items, trailingDereferences ? ZERO : minusFour)) {
         BreakTag tyargTag = genSym();
         dotExpressionUpToArgs(e, Optional.of(tyargTag));
-        Indent tyargIndent = Indent.If.make(tyargTag, plusFour, ZERO);
+        // Calls that stay on the first line of the chain indent hugged arguments by an extra +4,
+        // to distinguish them from the trailing dereferences.
         dotExpressionArgsAndParen(
-            e, tyargIndent, (trailingDereferences || needDot) ? plusFour : ZERO);
+            e,
+            tyargTag,
+            (trailingDereferences || needDot) ? plusFour : ZERO,
+            (!hasBroken && i < items.size() - 1) ? plusFour : ZERO);
       }
       length += getLength(e, getCurrentPath());
       needDot = true;
@@ -3174,7 +3256,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     if (!(methodInvocation.getMethodSelect() instanceof IdentifierTree)
         || name.length() > 4
         || !methodInvocation.getTypeArguments().isEmpty()
-        || methodInvocation.getArguments().size() != 1) {
+        || methodInvocation.getArguments().size() != 1
+        // Huggable arguments are handled by addArguments.
+        || canHugOnlyArgument(methodInvocation.getArguments(), /* allowBlockLambdaHug= */ true)) {
       return false;
     }
     builder.open(ZERO);
@@ -3189,16 +3273,14 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return true;
   }
 
-  /**
-   * Output a chain of dereferences where some prefix should be treated as a single syntactic unit,
-   * either because it looks like a type name or because there is only a single method invocation in
-   * the chain.
-   *
-   * @param items in the chain
-   * @param needDot whether a leading dot is needed
-   * @param prefixes the terminal indices of 'prefixes' of the expression that should be treated as
-   *     a syntactic unit
-   */
+  /// Output a chain of dereferences where some prefix should be treated as a single syntactic unit,
+  /// either because it looks like a type name or because there is only a single method invocation
+  /// in the chain.
+  ///
+  /// @param items in the chain
+  /// @param needDot whether a leading dot is needed
+  /// @param prefixes the terminal indices of 'prefixes' of the expression that should be treated as
+  ///   a syntactic unit
   private void visitDotWithPrefix(
       List<ExpressionTree> items,
       boolean needDot,
@@ -3213,9 +3295,10 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
 
     Deque<Integer> unconsumedPrefixes = new ArrayDeque<>(ImmutableSortedSet.copyOf(prefixes));
-    BreakTag nameTag = genSym();
+    Indent beforeFirstBreak = needDot ? ZERO : plusFour;
     for (int i = 0; i < items.size(); i++) {
       ExpressionTree e = items.get(i);
+      Indent argsIndent = trailingDereferences ? plusFour : ZERO;
       if (needDot) {
         FillMode fillMode;
         if (!unconsumedPrefixes.isEmpty() && i <= unconsumedPrefixes.peekFirst()) {
@@ -3224,8 +3307,16 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
           fillMode = FillMode.UNIFIED;
         }
 
+        BreakTag nameTag = genSym();
         builder.breakOp(fillMode, "", ZERO, Optional.of(nameTag));
         token(".");
+        if (!trailingDereferences) {
+          argsIndent = Indent.If.make(nameTag, plusFour, ZERO);
+        }
+        if (beforeFirstBreak != ZERO) {
+          beforeFirstBreak =
+              unconsumedPrefixes.isEmpty() ? ZERO : Indent.If.make(nameTag, ZERO, beforeFirstBreak);
+        }
       }
       BreakTag tyargTag = genSym();
       dotExpressionUpToArgs(e, Optional.of(tyargTag));
@@ -3234,9 +3325,8 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         unconsumedPrefixes.removeFirst();
       }
 
-      Indent tyargIndent = Indent.If.make(tyargTag, plusFour, ZERO);
-      Indent argsIndent = Indent.If.make(nameTag, plusFour, trailingDereferences ? plusFour : ZERO);
-      dotExpressionArgsAndParen(e, tyargIndent, argsIndent);
+      dotExpressionArgsAndParen(
+          e, tyargTag, argsIndent, i < items.size() - 1 ? beforeFirstBreak : ZERO);
 
       needDot = true;
     }
@@ -3244,7 +3334,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /** Returns the simple names of expressions in a "." chain. */
+  /// Returns the simple names of expressions in a "." chain.
   private static ImmutableList<String> simpleNames(Deque<ExpressionTree> stack) {
     ImmutableList.Builder<String> simpleNames = ImmutableList.builder();
     OUTER:
@@ -3293,10 +3383,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /**
-   * Returns the base expression of an array access, e.g. given {@code foo[0][0]} returns {@code
-   * foo}.
-   */
+  /// Returns the base expression of an array access, e.g. given `foo[0][0]` returns `foo`.
   private static ExpressionTree getArrayBase(ExpressionTree node) {
     while (node instanceof ArrayAccessTree arrayAccessTree) {
       node = arrayAccessTree.getExpression();
@@ -3312,14 +3399,21 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
   }
 
   private void dotExpressionArgsAndParen(
-      ExpressionTree expression, Indent tyargIndent, Indent indent) {
+      ExpressionTree expression, BreakTag tyargTag, Indent indent, Indent huggedIndent) {
     Deque<ExpressionTree> indices = getArrayIndices(expression);
     expression = getArrayBase(expression);
     switch (expression.getKind()) {
       case METHOD_INVOCATION -> {
+        Indent tyargIndent = Indent.If.make(tyargTag, plusFour, ZERO);
+        Indent huggedArgsIndent =
+            huggedIndent == ZERO ? ZERO : Indent.If.make(tyargTag, ZERO, huggedIndent);
         builder.open(tyargIndent);
         MethodInvocationTree methodInvocation = (MethodInvocationTree) expression;
-        addArguments(methodInvocation.getArguments(), indent);
+        addArguments(
+            methodInvocation.getArguments(),
+            indent,
+            huggedArgsIndent,
+            /* allowBlockLambdaHug= */ true);
         builder.close();
       }
       default -> {}
@@ -3327,7 +3421,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     formatArrayIndices(indices);
   }
 
-  /** Lays out one or more array indices. Does not output the expression for the array itself. */
+  /// Lays out one or more array indices. Does not output the expression for the array itself.
   private void formatArrayIndices(Deque<ExpressionTree> indices) {
     if (indices.isEmpty()) {
       return;
@@ -3342,10 +3436,8 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /**
-   * Returns all array indices for the given expression, e.g. given {@code foo[0][0]} returns the
-   * expressions for {@code [0][0]}.
-   */
+  /// Returns all array indices for the given expression, e.g. given `foo[0][0]` returns the
+  /// expressions for `[0][0]`.
   private static Deque<ExpressionTree> getArrayIndices(ExpressionTree expression) {
     Deque<ExpressionTree> indices = new ArrayDeque<>();
     while (expression instanceof ArrayAccessTree array) {
@@ -3355,13 +3447,14 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return indices;
   }
 
-  /** Helper methods for method invocations. */
+  /// Helper methods for method invocations.
   private void addTypeArguments(List<? extends Tree> typeArguments, Indent plusIndent) {
     if (typeArguments == null || typeArguments.isEmpty()) {
       return;
     }
     token("<");
     builder.open(plusIndent);
+    builder.fenceComments();
     boolean afterFirstToken = false;
     for (Tree typeArgument : typeArguments) {
       if (afterFirstToken) {
@@ -3375,19 +3468,32 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     token(">");
   }
 
-  /**
-   * Add arguments to a method invocation, etc. The arguments indented {@code plusFour}, filled,
-   * from the current indent. The arguments may be output two at a time if they seem to be arguments
-   * to a map constructor, etc.
-   *
-   * @param arguments the arguments
-   * @param plusIndent the extra indent for the arguments
-   */
-  private void addArguments(List<? extends ExpressionTree> arguments, Indent plusIndent) {
-    builder.open(plusIndent);
+  /// Add arguments to a method invocation, etc. The arguments indented `plusFour`, filled, from the
+  /// current indent. The arguments may be output two at a time if they seem to be arguments to a
+  /// map constructor, etc.
+  ///
+  /// @param arguments the arguments
+  /// @param plusIndent the extra indent for the arguments
+  /// @param huggedPlusIndent the extra indent when a single lambda argument is hugged
+  /// @param allowBlockLambdaHug whether a single block lambda argument may be hugged (false when a
+  ///   class body immediately follows the argument list)
+  private void addArguments(
+      List<? extends ExpressionTree> arguments,
+      Indent plusIndent,
+      Indent huggedPlusIndent,
+      boolean allowBlockLambdaHug) {
+    boolean tabular = arguments.size() % 2 == 0 && argumentsAreTabular(arguments) == 2;
+    boolean hug = canHugOnlyArgument(arguments, allowBlockLambdaHug);
+    if (hug) {
+      ExpressionTree argument = getOnlyElement(arguments);
+      builder.openHuggable(
+          plusIndent, huggedPlusIndent, hugPoint(argument), /* fallbackIfFlatOnNextLine= */ true);
+    } else {
+      builder.open(plusIndent);
+    }
     token("(");
     if (!arguments.isEmpty()) {
-      if (arguments.size() % 2 == 0 && argumentsAreTabular(arguments) == 2) {
+      if (tabular) {
         builder.forcedBreak();
         builder.open(ZERO);
         boolean afterFirstToken = false;
@@ -3419,15 +3525,61 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         builder.close();
       } else {
         builder.breakOp();
-        argList(arguments);
+        argList(arguments, hug);
       }
     }
     token(")");
     builder.close();
   }
 
+  /**
+   * The {@link LayoutBuilder.HugPoint}s of constructs that may be hugged, keyed by the construct.
+   * They are marked when the construct is visited.
+   */
+  private final IdentityHashMap<Tree, LayoutBuilder.HugPoint> hugPoints = new IdentityHashMap<>();
+
+  /** Returns the hug point for {@code tree}, which is marked when {@code tree} is visited. */
+  private LayoutBuilder.HugPoint hugPoint(Tree tree) {
+    return hugPoints.computeIfAbsent(tree, t -> LayoutBuilder.newHugPoint());
+  }
+
+  /** Marks the hug point of {@code tree}, if it may be hugged. */
+  private void markHugPoint(Tree tree) {
+    LayoutBuilder.HugPoint hugPoint = hugPoints.remove(tree);
+    if (hugPoint != null) {
+      builder.hugPoint(hugPoint);
+    }
+  }
+
+  /// Returns true if the argument list is a single argument that may be hugged, e.g. `f(x -> { ...
+  /// })`. Lambdas preceded by other arguments aren't hugged: the preceding arguments would share a
+  /// line with the lambda's head, and wouldn't line up with the lambda's body.
+  private static boolean canHugOnlyArgument(
+      List<? extends ExpressionTree> arguments, boolean allowBlockLambdaHug) {
+    if (arguments.size() != 1) {
+      return false;
+    }
+    ExpressionTree argument = getOnlyElement(arguments);
+    return argument instanceof LambdaExpressionTree lambda
+        && (allowBlockLambdaHug || lambda.getBodyKind() != LambdaExpressionTree.BodyKind.STATEMENT);
+  }
+
   private void argList(List<? extends ExpressionTree> arguments) {
-    builder.open(ZERO);
+    argList(arguments, /* hug= */ false);
+  }
+
+  /**
+   * Adds an argument list.
+   *
+   * @param hug whether the only argument may be hugged, i.e. laid out starting on the line of the
+   *     call; see {@link LayoutBuilder#openHuggable}
+   */
+  private void argList(List<? extends ExpressionTree> arguments, boolean hug) {
+    if (hug) {
+      builder.openHuggedArguments();
+    } else {
+      builder.open(ZERO);
+    }
     boolean afterFirstToken = false;
     FillMode fillMode = hasOnlyShortItems(arguments) ? FillMode.INDEPENDENT : FillMode.UNIFIED;
     for (ExpressionTree argument : arguments) {
@@ -3441,25 +3593,23 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /**
-   * Identifies String formatting methods like {@link String#format} which we prefer to format as:
-   *
-   * <pre>{@code
-   * String.format(
-   *     "the format string: %s %s %s",
-   *     arg, arg, arg);
-   * }</pre>
-   *
-   * <p>And not:
-   *
-   * <pre>{@code
-   * String.format(
-   *     "the format string: %s %s %s",
-   *     arg,
-   *     arg,
-   *     arg);
-   * }</pre>
-   */
+  /// Identifies String formatting methods like [String#format] which we prefer to format as:
+  ///
+  /// ```
+  /// String.format(
+  ///     "the format string: %s %s %s",
+  ///     arg, arg, arg);
+  /// ```
+  ///
+  /// And not:
+  ///
+  /// ```
+  /// String.format(
+  ///     "the format string: %s %s %s",
+  ///     arg,
+  ///     arg,
+  ///     arg);
+  /// ```
   private boolean isFormatMethod(List<? extends ExpressionTree> arguments) {
     if (arguments.size() < 2) {
       return false;
@@ -3494,7 +3644,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return stringLiteral[0] && formatString[0];
   }
 
-  /** Returns the number of columns if the arguments arg laid out in a grid, or else {@code -1}. */
+  /// Returns the number of columns if the arguments arg laid out in a grid, or else `-1`.
   private int argumentsAreTabular(List<? extends ExpressionTree> arguments) {
     if (arguments.isEmpty()) {
       return -1;
@@ -3578,7 +3728,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return positionToColumnMap.get(builder.actualStartColumn(getStartPosition(expression)));
   }
 
-  /** Returns true if {@code atLeastM} of the expressions in the given column are the same kind. */
+  /// Returns true if `atLeastM` of the expressions in the given column are the same kind.
   private static boolean expressionsAreParallel(
       List<List<ExpressionTree>> rows, int column, int atLeastM) {
     Multiset<Tree.Kind> nodeTypes = HashMultiset.create();
@@ -3603,14 +3753,14 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
 
   // General helper functions.
 
-  /** Kind of declaration. */
+  /// Kind of declaration.
   private enum DeclarationKind {
     NONE,
     FIELD,
     PARAMETER
   }
 
-  /** Declare one variable or variable-like thing. */
+  /// Declare one variable or variable-like thing.
   private int declareOne(
       DeclarationKind kind,
       Direction annotationsDirection,
@@ -3747,18 +3897,15 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     maybeAddDims(new ArrayDeque<>(), annotations);
   }
 
-  /**
-   * The compiler does not always preserve the concrete syntax of annotated array dimensions, and
-   * mixed-notation array dimensions. Use look-ahead to preserve the original syntax.
-   *
-   * <p>It is assumed that any number of regular dimension specifiers ({@code []} with no
-   * annotations) may be present in the input.
-   *
-   * @param dimExpressions an ordered list of dimension expressions (e.g. the {@code 0} in {@code
-   *     new int[0]}
-   * @param annotations an ordered list of type annotations grouped by dimension (e.g. {@code
-   *     [[@A, @B], [@C]]} for {@code int @A [] @B @C []}
-   */
+  /// The compiler does not always preserve the concrete syntax of annotated array dimensions, and
+  /// mixed-notation array dimensions. Use look-ahead to preserve the original syntax.
+  ///
+  /// It is assumed that any number of regular dimension specifiers (`[]` with no annotations) may
+  /// be present in the input.
+  ///
+  /// @param dimExpressions an ordered list of dimension expressions (e.g. the `0` in `new int[0]`)
+  /// @param annotations an ordered list of type annotations grouped by dimension (e.g. `[[@A, @B],
+  ///   [@C]]` for `int @A [] @B @C []`)
   private void maybeAddDims(
       Deque<ExpressionTree> dimExpressions, Deque<List<? extends AnnotationTree>> annotations) {
     boolean lastWasAnnotation = false;
@@ -3857,7 +4004,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /** Add a list of declarations. */
+  /// Add a list of declarations.
   private void addBodyDeclarations(
       List<? extends Tree> bodyDeclarations, BracesOrNot braces, FirstDeclarationsOrNot first0) {
     if (bodyDeclarations.isEmpty()) {
@@ -3876,9 +4023,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         builder.close();
       }
     } else {
+      int openK = -1;
       if (braces.isYes()) {
         builder.space();
         tokenBreakTrailingComment("{", plusTwo);
+        openK = lastTokenIndex();
         builder.open(ZERO);
       }
       builder.open(plusTwo);
@@ -3917,6 +4066,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
       if (braces.isYes()) {
         builder.blankLineWanted(BlankLineWanted.NO);
         token("}", plusTwo);
+        recordBlockScope(openK);
         builder.close();
       }
     }
@@ -3942,13 +4092,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     builder.close();
   }
 
-  /**
-   * The parser expands multi-variable declarations into separate single-variable declarations. All
-   * of the fragments in the original declaration have the same start position, so we use that as a
-   * signal to collect them and preserve the multi-variable declaration in the output.
-   *
-   * <p>e.g. {@code int x, y;} is parsed as {@code int x; int y;}.
-   */
+  /// The parser expands multi-variable declarations into separate single-variable declarations. All
+  /// of the fragments in the original declaration have the same start position, so we use that as a
+  /// signal to collect them and preserve the multi-variable declaration in the output.
+  ///
+  /// e.g. `int x, y;` is parsed as `int x; int y;`.
   private static List<VariableTree> variableFragments(
       PeekingIterator<? extends Tree> it, Tree first) {
     List<VariableTree> fragments = new ArrayList<>();
@@ -3989,7 +4137,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return OptionalInt.empty();
   }
 
-  /** Does this declaration have javadoc preceding it? */
+  /// Does this declaration have javadoc preceding it?
   private boolean hasJavaDoc(Tree bodyDeclaration) {
     return javadocPosition(bodyDeclaration).isPresent();
   }
@@ -3998,7 +4146,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return Optional.ofNullable(input.getPositionTokenMap().get(position));
   }
 
-  /** Does this list of trees end with the specified token? */
+  /// Does this list of trees end with the specified token?
   private boolean hasTrailingToken(Input input, List<? extends Tree> nodes, String token) {
     if (nodes.isEmpty()) {
       return false;
@@ -4009,13 +4157,11 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return nextToken.isPresent() && nextToken.get().getTok().getText().equals(token);
   }
 
-  /**
-   * Can a local with a set of modifiers be declared with horizontal annotations? This is currently
-   * true if there is at most one parameterless annotation, and no others.
-   *
-   * @param modifiers the list of {@link ModifiersTree}s
-   * @return whether the local can be declared with horizontal annotations
-   */
+  /// Can a local with a set of modifiers be declared with horizontal annotations? This is currently
+  /// true if there is at most one parameterless annotation, and no others.
+  ///
+  /// @param modifiers the list of [ModifiersTree]s
+  /// @return whether the local can be declared with horizontal annotations
   private static Direction canLocalHaveHorizontalAnnotations(ModifiersTree modifiers) {
     int parameterlessAnnotations = 0;
     for (AnnotationTree annotation : modifiers.getAnnotations()) {
@@ -4029,10 +4175,8 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         : Direction.VERTICAL;
   }
 
-  /**
-   * Should a field with a set of modifiers be declared with horizontal annotations? This is
-   * currently true if all annotations are parameterless annotations.
-   */
+  /// Should a field with a set of modifiers be declared with horizontal annotations? This is
+  /// currently true if all annotations are parameterless annotations.
   private static Direction fieldAnnotationDirection(ModifiersTree modifiers) {
     for (AnnotationTree annotation : modifiers.getAnnotations()) {
       if (!annotation.getArguments().isEmpty()) {
@@ -4042,11 +4186,9 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     return Direction.HORIZONTAL;
   }
 
-  /**
-   * Emit a {@link Doc.Token}.
-   *
-   * @param token the {@link String} to wrap in a {@link Doc.Token}
-   */
+  /// Emit a [Doc.Token].
+  ///
+  /// @param token the [String] to wrap in a [Doc.Token]
   private void token(String token) {
     builder.token(
         token,
@@ -4055,12 +4197,10 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         /* breakAndIndentTrailingComment= */ Optional.empty());
   }
 
-  /**
-   * Emit a {@link Doc.Token}.
-   *
-   * @param token the {@link String} to wrap in a {@link Doc.Token}
-   * @param plusIndentCommentsBefore extra indent for comments before this token
-   */
+  /// Emit a [Doc.Token].
+  ///
+  /// @param token the [String] to wrap in a [Doc.Token]
+  /// @param plusIndentCommentsBefore extra indent for comments before this token
   private void token(String token, Indent plusIndentCommentsBefore) {
     builder.token(
         token,
@@ -4069,7 +4209,7 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
         /* breakAndIndentTrailingComment= */ Optional.empty());
   }
 
-  /** Emit a {@link Doc.Token}, and breaks and indents trailing javadoc or block comments. */
+  /// Emit a [Doc.Token], and breaks and indents trailing javadoc or block comments.
   final void tokenBreakTrailingComment(String token, Indent breakAndIndentTrailingComment) {
     builder.token(
         token, Doc.Token.RealOrImaginary.REAL, ZERO, Optional.of(breakAndIndentTrailingComment));
@@ -4081,12 +4221,20 @@ class JavaInputAstVisitor extends TreePathScanner<Void, Void> {
     }
   }
 
-  /**
-   * Sync to position in the input. If we've skipped outputting any tokens that were present in the
-   * input tokens, output them here and complain.
-   *
-   * @param node the ASTNode holding the input position
-   */
+  private int lastTokenIndex() {
+    return builder.lastToken().getTok().getIndex();
+  }
+
+  private void recordBlockScope(int openK) {
+    if (!inExpression()) {
+      blockScopes.add(new JavaOutput.BlockScope(openK, lastTokenIndex()));
+    }
+  }
+
+  /// Sync to position in the input. If we've skipped outputting any tokens that were present in the
+  /// input tokens, output them here and complain.
+  ///
+  /// @param node the ASTNode holding the input position
   private void sync(Tree node) {
     builder.sync(((JCTree) node).getStartPosition());
   }
