@@ -14,12 +14,12 @@
 
 package com.google.googlejavaformat.java.javadoc;
 
-import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.base.Verify.verify;
 import static com.google.common.collect.Iterators.peekingIterator;
 import static java.lang.String.format;
 import static java.util.regex.Pattern.CASE_INSENSITIVE;
+import static java.util.regex.Pattern.COMMENTS;
 import static java.util.regex.Pattern.DOTALL;
 import static java.util.regex.Pattern.compile;
 
@@ -28,8 +28,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.PeekingIterator;
 import com.google.googlejavaformat.java.javadoc.Token.BeginJavadoc;
-import com.google.googlejavaformat.java.javadoc.Token.BlockquoteCloseTag;
-import com.google.googlejavaformat.java.javadoc.Token.BlockquoteOpenTag;
+import com.google.googlejavaformat.java.javadoc.Token.BlockQuoteCloseTag;
+import com.google.googlejavaformat.java.javadoc.Token.BlockQuoteMarker;
+import com.google.googlejavaformat.java.javadoc.Token.BlockQuoteOpenTag;
 import com.google.googlejavaformat.java.javadoc.Token.BrTag;
 import com.google.googlejavaformat.java.javadoc.Token.CodeCloseTag;
 import com.google.googlejavaformat.java.javadoc.Token.CodeOpenTag;
@@ -44,6 +45,8 @@ import com.google.googlejavaformat.java.javadoc.Token.ListItemCloseTag;
 import com.google.googlejavaformat.java.javadoc.Token.ListItemOpenTag;
 import com.google.googlejavaformat.java.javadoc.Token.ListOpenTag;
 import com.google.googlejavaformat.java.javadoc.Token.Literal;
+import com.google.googlejavaformat.java.javadoc.Token.MarkdownBlockQuoteClose;
+import com.google.googlejavaformat.java.javadoc.Token.MarkdownBlockQuoteOpen;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownCodeSpanEnd;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownCodeSpanStart;
 import com.google.googlejavaformat.java.javadoc.Token.MarkdownHardLineBreak;
@@ -66,23 +69,15 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-/** Lexer for the Javadoc formatter. */
+/// Lexer for the Javadoc formatter.
 final class JavadocLexer {
-  /** Takes a Javadoc comment, including ∕✱✱ and ✱∕, and returns tokens, including ∕✱✱ and ✱∕. */
+  /// Takes a Javadoc comment, including ∕✱✱ and ✱∕, and returns tokens, including ∕✱✱ and ✱∕.
   static ImmutableList<Token> lex(String input, boolean classicJavadoc) throws LexException {
     input = normalizeLineEndings(input);
     MarkdownPositions markdownPositions;
     if (classicJavadoc) {
-      /*
-       * TODO(cpovirk): In theory, we should interpret Unicode escapes (yet output them in their
-       * original form). This would mean mean everything from an encoded ∕✱✱ to an encoded <pre>
-       * tag, so we'll probably never bother.
-       */
-      input = stripJavadocBeginAndEnd(input);
       markdownPositions = MarkdownPositions.EMPTY;
     } else {
-      checkArgument(input.startsWith("///"));
-      input = input.substring("///".length());
       try {
         markdownPositions = MarkdownPositions.parse(input);
       } catch (UnsupportedOperationException e) {
@@ -93,7 +88,7 @@ final class JavadocLexer {
         .generateTokens();
   }
 
-  /** The lexer crashes on windows line endings, so for now just normalize to `\n`. */
+  /// The lexer crashes on windows line endings, so for now just normalize to `\n`.
   // TODO(cushon): use the platform line separator for output
   private static String normalizeLineEndings(String input) {
     return NON_UNIX_LINE_ENDING.matcher(input).replaceAll("\n");
@@ -101,45 +96,32 @@ final class JavadocLexer {
 
   private static final Pattern NON_UNIX_LINE_ENDING = Pattern.compile("\r\n?");
 
-  private static String stripJavadocBeginAndEnd(String input) {
-    /*
-     * We do this ahead of time so that the main part of the lexer need not say things like
-     * "(?![*]/)" to avoid accidentally swallowing ✱∕ when consuming a newline.
-     */
-    checkArgument(input.startsWith("/**"), "Missing /**: %s", input);
-    checkArgument(input.endsWith("*/") && input.length() > 4, "Missing */: %s", input);
-    return input.substring("/**".length(), input.length() - "*/".length());
-  }
-
-  /**
-   * An element of the nested contexts we might be in. For example, if we are inside {@code
-   * <pre>{@code ...}</pre>} then the stack of nested contexts would be {@code PRE} plus {@code
-   * CODE_CONTEXT}.
-   */
+  /// An element of the nested contexts we might be in. For example, if we are inside `<pre>{@code
+  /// ...}</pre>` then the stack of nested contexts would be `PRE` plus `CODE_CONTEXT`.
   enum NestingContext {
-    /** {@code <pre>...</pre>}. */
+    /// `<pre>...</pre>`.
     HTML_PRE_CONTEXT,
 
-    /** {@code <code>...</code>}. */
+    /// `<code>...</code>`.
     HTML_CODE_CONTEXT,
 
-    /** Markdown {@code `...`}. */
+    /// Markdown `` `...` ``.
     MARKDOWN_CODE_CONTEXT,
 
-    /** {@code <table>...</table>}. */
+    /// `<table>...</table>`.
     TABLE,
 
-    /** {@code {@snippet ...}}. */
+    /// `{@snippet ...}`.
     SNIPPET_CONTEXT,
 
-    /** Nested braces within one of the other contexts. */
+    /// Nested braces within one of the other contexts.
     BRACE_CONTEXT,
 
-    /**
-     * An inline tag such as {@code {@link ...}} or {@code {@code ...}}, but not {@code {@snippet
-     * ...}}.
-     */
-    INLINE_TAG_CONTEXT
+    /// An inline tag such as `{@link ...}` or `{@code ...}`, but not `{@snippet ...}`.
+    INLINE_TAG_CONTEXT,
+
+    /// Markdown `>`.
+    BLOCKQUOTE
   }
 
   private final CharStream input;
@@ -171,24 +153,15 @@ final class JavadocLexer {
         // assumed that there are no other tokens (markdown or otherwise) in a non-empty text span
         // covered by a markdown token.
         for (Token markdownToken : markdownPositions.tokensAt(input.position())) {
-          // For `...`, we switch to MARKDOWN_CODE_CONTEXT for the duration of the span, and we
-          // change the start or end token to a Literal so it will get joined to adjacent Literal
-          // tokens. That prevents line breaks adjacent to the backticks in "foo`bar`baz", but still
-          // allows them at the spaces in "foo `bar` baz" or "foo` bar `baz".
-          switch (markdownToken) {
-            case MarkdownCodeSpanStart unused -> {
-              contextStack.push(NestingContext.MARKDOWN_CODE_CONTEXT);
-              markdownToken = new Literal(markdownToken.value());
-            }
-            case MarkdownCodeSpanEnd unused -> {
-              contextStack.popUntil(NestingContext.MARKDOWN_CODE_CONTEXT);
-              markdownToken = new Literal(markdownToken.value());
-            }
-            default -> {}
+          if (markdownToken instanceof Literal
+              && (preserveExistingFormatting() || contextStack.containsAny(TAG_CONTEXTS))) {
+            continue;
           }
+          String rawValue = markdownToken.value();
+          markdownToken = processMarkdownToken(markdownToken);
           tokens.add(markdownToken);
-          if (!markdownToken.value().isEmpty()) {
-            boolean consumed = input.tryConsume(markdownToken.value());
+          if (!rawValue.isEmpty()) {
+            boolean consumed = input.tryConsume(rawValue);
             verify(consumed, "Did not consume markdown token: %s", markdownToken);
             var unused = input.readAndResetRecorded();
             moreMarkdown = true;
@@ -202,6 +175,11 @@ final class JavadocLexer {
       tokens.add(token);
     }
 
+    for (Token markdownToken : markdownPositions.tokensAt(input.position())) {
+      markdownToken = processMarkdownToken(markdownToken);
+      tokens.add(markdownToken);
+    }
+
     checkMatchingTags();
 
     token = new EndJavadoc(classicJavadoc ? "*/" : "");
@@ -209,12 +187,48 @@ final class JavadocLexer {
 
     ImmutableList<Token> result = tokens.build();
     result = joinAdjacentLiteralsAndAdjacentWhitespace(result);
+    result = joinLiteralsAcrossWhitespace(result, classicJavadoc);
     if (classicJavadoc) {
       result = inferParagraphTags(result);
     }
     result = optionalizeSpacesAfterLinks(result);
     result = deindentPreCodeBlocks(result);
     return result;
+  }
+
+  private Token processMarkdownToken(Token markdownToken) {
+    // For `...`, we switch to MARKDOWN_CODE_CONTEXT for the duration of the span, and we change the
+    // start or end token to a Literal so it will get joined to adjacent Literal tokens. That
+    // prevents line breaks adjacent to the backticks in "foo`bar`baz", but still allows them at the
+    // spaces in "foo `bar` baz" or "foo` bar `baz".
+    switch (markdownToken) {
+      case MarkdownCodeSpanStart unused -> {
+        contextStack.push(NestingContext.MARKDOWN_CODE_CONTEXT);
+        somethingSinceNewline = true;
+        return new Literal(markdownToken.value());
+      }
+      case MarkdownCodeSpanEnd unused -> {
+        contextStack.popUntil(NestingContext.MARKDOWN_CODE_CONTEXT);
+        somethingSinceNewline = true;
+        return new Literal(markdownToken.value());
+      }
+      case Literal literal -> {
+        somethingSinceNewline = true;
+        String value = literal.value();
+        if (contextStack.contains(NestingContext.BLOCKQUOTE)) {
+          value = BLOCKQUOTE_LINE_PREFIX_PATTERN.matcher(value).replaceAll(" ");
+        }
+        return new Literal(WHITESPACE_PATTERN.matcher(value).replaceAll(" "));
+      }
+      case MarkdownBlockQuoteOpen unused -> {
+        contextStack.push(NestingContext.BLOCKQUOTE);
+      }
+      case MarkdownBlockQuoteClose unused -> {
+        contextStack.popUntil(NestingContext.BLOCKQUOTE);
+      }
+      default -> {}
+    }
+    return markdownToken;
   }
 
   private Token readToken() throws LexException {
@@ -226,11 +240,21 @@ final class JavadocLexer {
   private Function<String, Token> consumeToken() throws LexException {
     boolean preserveExistingFormatting = preserveExistingFormatting();
 
-    Pattern newlinePattern = classicJavadoc ? CLASSIC_NEWLINE_PATTERN : MARKDOWN_NEWLINE_PATTERN;
-    if (input.tryConsumeRegex(newlinePattern)) {
+    if ((classicJavadoc || preserveExistingFormatting)
+        ? input.tryConsumeRegex(NEWLINE_PATTERN)
+        : input.tryConsume("\n")) {
       somethingSinceNewline = false;
       return preserveExistingFormatting ? ForcedNewline::new : Whitespace::new;
-    } else if (input.tryConsume(" ") || input.tryConsume("\t")) {
+    }
+
+    if (!classicJavadoc
+        && !somethingSinceNewline
+        && contextStack.contains(NestingContext.BLOCKQUOTE)
+        && input.tryConsumeRegex(BLOCKQUOTE_MARKER_PATTERN)) {
+      return BlockQuoteMarker::new;
+    }
+
+    if (input.tryConsume(" ") || input.tryConsume("\t")) {
       // TODO(cpovirk): How about weird whitespace chars? Ideally we'd distinguish breaking vs. not.
       // Returning Literal here prevents us from breaking a <pre> line. For more info, see Literal.
       return preserveExistingFormatting ? Literal::new : Whitespace::new;
@@ -246,6 +270,7 @@ final class JavadocLexer {
       //
       // Backslash has no special meaning inside `...` so this code precedes the backslash code.
       verify(input.tryConsumeRegex(WORD_IN_CODE_SPAN_PATTERN));
+      somethingSinceNewline = true;
       return Literal::new;
     }
     if (!classicJavadoc) {
@@ -269,7 +294,7 @@ final class JavadocLexer {
     if (!somethingSinceNewline && input.tryConsumeRegex(FOOTER_TAG_PATTERN)) {
       checkMatchingTags();
       somethingSinceNewline = true;
-      return FooterJavadocTagStart::new;
+      return value -> new FooterJavadocTagStart(WHITESPACE_PATTERN.matcher(value).replaceAll(" "));
     }
     somethingSinceNewline = true;
 
@@ -316,12 +341,17 @@ final class JavadocLexer {
       return preserveExistingFormatting() ? Literal::new : PreCloseTag::new;
     }
 
+    // In Markdown Javadoc, emit `<code>`/`</code>` as literals (while still tracking
+    // HTML_CODE_CONTEXT) so they coalesce with adjacent literals and `joinLiteralsAcrossWhitespace`
+    // can pin following block markers (e.g., `<code>end</code> -`) onto them. Classic Javadoc keeps
+    // `CodeOpenTag`/`CodeCloseTag` because `inferParagraphTags` only inserts `<p>` between
+    // `Literal` tokens.
     if (input.tryConsumeRegex(CODE_OPEN_PATTERN)) {
       contextStack.push(NestingContext.HTML_CODE_CONTEXT);
-      return preserveExistingFormatting ? Literal::new : CodeOpenTag::new;
+      return (!classicJavadoc || preserveExistingFormatting) ? Literal::new : CodeOpenTag::new;
     } else if (input.tryConsumeRegex(CODE_CLOSE_PATTERN)) {
       contextStack.popUntil(NestingContext.HTML_CODE_CONTEXT);
-      return preserveExistingFormatting() ? Literal::new : CodeCloseTag::new;
+      return (!classicJavadoc || preserveExistingFormatting()) ? Literal::new : CodeCloseTag::new;
     }
 
     if (input.tryConsumeRegex(TABLE_OPEN_PATTERN)) {
@@ -350,9 +380,9 @@ final class JavadocLexer {
     } else if (input.tryConsumeRegex(LIST_ITEM_CLOSE_PATTERN)) {
       return ListItemCloseTag::new;
     } else if (input.tryConsumeRegex(BLOCKQUOTE_OPEN_PATTERN)) {
-      return BlockquoteOpenTag::new;
+      return BlockQuoteOpenTag::new;
     } else if (input.tryConsumeRegex(BLOCKQUOTE_CLOSE_PATTERN)) {
-      return BlockquoteCloseTag::new;
+      return BlockQuoteCloseTag::new;
     } else if (input.tryConsumeRegex(HEADER_OPEN_PATTERN)) {
       return HeaderOpenTag::new;
     } else if (input.tryConsumeRegex(HEADER_CLOSE_PATTERN)) {
@@ -360,9 +390,9 @@ final class JavadocLexer {
     } else if (input.tryConsumeRegex(BR_PATTERN)) {
       return BrTag::new;
     } else if (input.tryConsumeRegex(MOE_BEGIN_STRIP_COMMENT_PATTERN)) {
-      return MoeBeginStripComment::new;
+      return value -> new MoeBeginStripComment(WHITESPACE_PATTERN.matcher(value).replaceAll(" "));
     } else if (input.tryConsumeRegex(MOE_END_STRIP_COMMENT_PATTERN)) {
-      return MoeEndStripComment::new;
+      return value -> new MoeEndStripComment(WHITESPACE_PATTERN.matcher(value).replaceAll(" "));
     } else if (input.tryConsumeRegex(HTML_COMMENT_PATTERN)) {
       return HtmlComment::new;
     } else if (input.tryConsumeRegex(literalPattern())) {
@@ -381,19 +411,16 @@ final class JavadocLexer {
     }
   }
 
-  /**
-   * Join together adjacent literal tokens, and join together adjacent whitespace tokens.
-   *
-   * <p>For literal tokens, this means something like {@code ["<b>", "foo", "</b>"] =>
-   * ["<b>foo</b>"]}. See {@link #literalPattern()} for discussion of why those tokens are separate
-   * to begin with.
-   *
-   * <p>Whitespace tokens are treated analogously. We don't really "want" to join whitespace tokens,
-   * but in the course of joining literals, we incidentally join whitespace, too. We do take
-   * advantage of the joining later on: It simplifies {@link #inferParagraphTags}.
-   *
-   * <p>Note that we do <i>not</i> merge a literal token and a whitespace token together.
-   */
+  /// Join together adjacent literal tokens, and join together adjacent whitespace tokens.
+  ///
+  /// For literal tokens, this means something like `["<b>", "foo", "</b>"] => ["<b>foo</b>"]`. See
+  /// [#literalPattern()] for discussion of why those tokens are separate to begin with.
+  ///
+  /// Whitespace tokens are treated analogously. The joining of whitespace tokens allows our
+  /// Markdown output to detect "loose lists" and our Traditional output to [infer where to place
+  /// paragraph tags][#inferParagraphTags].
+  ///
+  /// Note that we do *not* merge a literal token and a whitespace token together.
   private static ImmutableList<Token> joinAdjacentLiteralsAndAdjacentWhitespace(List<Token> input) {
     /*
      * Note: Our final token is always END_JAVADOC. This saves us some trouble:
@@ -411,54 +438,168 @@ final class JavadocLexer {
         continue;
       }
 
-      /*
-       * IF we have accumulated some literals to join together (say, "foo<b>bar</b>"), and IF we'll
-       * next see whitespace followed by a "@" literal, we need to join that together with the
-       * previous literals. That ensures that we won't insert a line break before the "@," turning
-       * it into a tag.
-       */
+      if (!accumulated.isEmpty()) {
+        output.add(new Literal(accumulated.toString()));
+        accumulated.setLength(0);
+      }
+
+      if (tokens.peek() instanceof Whitespace) {
+        output.add(new Whitespace(consumeAdjacentWhitespace(tokens)));
+      } else {
+        output.add(tokens.next());
+      }
+    }
+
+    return output.build();
+  }
+
+  /// Join literal tokens separated by whitespace when breaking between them would change the
+  /// meaning of the comment (for example, placing `@`, a Markdown block marker, or an OpenJDK
+  /// paragraph-ending token at the start of a wrapped line) or when joining a hyphenated word
+  /// broken across a line.
+  ///
+  /// This method must be called after [#joinAdjacentLiteralsAndAdjacentWhitespace], as it assumes
+  /// that adjacent literal tokens and adjacent whitespace tokens (including ignored
+  /// [BlockQuoteMarker] tokens) have already been merged.
+  private static ImmutableList<Token> joinLiteralsAcrossWhitespace(
+      List<Token> input, boolean classicJavadoc) {
+    ImmutableList.Builder<Token> output = ImmutableList.builder();
+    StringBuilder accumulated = new StringBuilder();
+
+    for (int i = 0; i < input.size(); ) {
+      Token token = input.get(i);
+      if (token instanceof Literal) {
+        accumulated.append(token.value());
+        i++;
+        continue;
+      }
 
       if (accumulated.isEmpty()) {
-        output.add(tokens.next());
+        if (!classicJavadoc && token instanceof FooterJavadocTagStart) {
+          StringBuilder tagText = new StringBuilder(token.value());
+          i++;
+          while (isSameParagraphWhitespace(input.get(i))
+              && input.get(i + 1) instanceof Literal next
+              && couldStartMarkdownBlockOrEndParagraph(input, i + 1)) {
+            tagText.append(" ").append(next.value());
+            i += 2;
+          }
+          output.add(new FooterJavadocTagStart(tagText.toString()));
+          continue;
+        }
+        output.add(token);
+        i++;
         continue;
       }
 
-      StringBuilder seenWhitespace = new StringBuilder();
-      while (tokens.peek() instanceof Whitespace) {
-        seenWhitespace.append(tokens.next().value());
-      }
-
-      if (tokens.peek() instanceof Literal literal && literal.value().startsWith("@")) {
-        // OK, we're in the case described above.
-        accumulated.append(" ");
-        accumulated.append(tokens.next().value());
-        continue;
+      if (isSameParagraphWhitespace(token) && input.get(i + 1) instanceof Literal next) {
+        String nextValue = next.value();
+        if (nextValue.startsWith("@")) {
+          /*
+           * If we see whitespace followed by a "@" literal, join it onto the previous literal so
+           * we won't insert a line break before "@", turning it into a tag.
+           */
+          accumulated.append(" ").append(nextValue);
+          i += 2;
+          continue;
+        }
+        if (token.value().contains("\n")
+            && isHyphenatedWordEnd(accumulated)
+            && isWordStart(nextValue)
+            && !isSuspendedHyphenConjunction(nextValue)) {
+          accumulated.append(nextValue);
+          i += 2;
+          continue;
+        }
+        if (!classicJavadoc && couldStartMarkdownBlockOrEndParagraph(input, i + 1)) {
+          /*
+           * In Markdown Javadoc, joining a block-marker or paragraph-ending literal onto the
+           * preceding literal prevents line wrapping from placing it at the start of a continuation
+           * line, where CommonMark would parse it as a new block or OpenJDK's
+           * DocTreeMaker.SentenceBreaker would end the summary paragraph early.
+           */
+          accumulated.append(" ").append(nextValue);
+          i += 2;
+          continue;
+        }
       }
 
       output.add(new Literal(accumulated.toString()));
       accumulated.setLength(0);
-
-      if (!seenWhitespace.isEmpty()) {
-        output.add(new Whitespace(seenWhitespace.toString()));
-      }
-
-      // We have another token coming, possibly of type OTHER. Leave it for the next iteration.
+      output.add(token);
+      i++;
     }
 
-    /*
-     * TODO(cpovirk): Another case where we could try to join tokens is if a line ends with
-     * /[^ -]-/, as in "non-\nblocking."
-     */
     return output.build();
   }
 
-  /**
-   * Where the input has two consecutive line breaks between literals, insert a {@code <p>} tag
-   * between the literals.
-   *
-   * <p>This method must be called after {@link #joinAdjacentLiteralsAndAdjacentWhitespace}, as it
-   * assumes that adjacent whitespace tokens have already been joined.
-   */
+  private static boolean isSameParagraphWhitespace(Token token) {
+    return token instanceof Whitespace whitespace && !hasMultipleNewlines(whitespace.value());
+  }
+
+  private static boolean couldStartMarkdownBlockOrEndParagraph(List<Token> input, int index) {
+    String s = input.get(index).value();
+    return switch (s.charAt(0)) {
+      // OpenJDK's DocTreeMaker.SentenceBreaker ends the first-sentence paragraph on
+      // `\n {0,3}[-+*#=_>]`, and its normalizeMarkdown replaces `.` with `-` inside `<...>`,
+      // `[...]`, `(...)`, and `` `...` `` before matching that regex. Pinning any token starting
+      // with these characters avoids truncating method, type, and `@deprecated` summaries (and
+      // leaving unclosed code spans), and also subsumes CommonMark bullet lists (`-`, `+`, `*`),
+      // block quotes (`>`), ATX headings (`#`), setext heading underlines (`-`, `=`), thematic
+      // breaks (`---`, `***`, `___`), and `-`-prefixed GFM table separators.
+      case '-', '+', '*', '#', '=', '_', '>', '.' -> true;
+      case '~' -> s.startsWith("~~~");
+      case '<' -> MARKDOWN_HTML_BLOCK_START_PATTERN.matcher(s).lookingAt();
+      case ':' -> MARKDOWN_TABLE_SEPARATOR_PATTERN.matcher(s).matches();
+      case '|' ->
+          s.equals("|")
+              ? isFollowedByTableSeparator(input, index)
+              : MARKDOWN_TABLE_SEPARATOR_PATTERN.matcher(s).matches();
+      case '0', '1' -> MARKDOWN_ORDERED_LIST_ITEM_PATTERN.matcher(s).matches();
+      case '`' -> MARKDOWN_BACKTICK_FENCE_PATTERN.matcher(s).matches();
+      default -> false;
+    };
+  }
+
+  private static boolean isFollowedByTableSeparator(List<Token> input, int pipeIndex) {
+    return isSameParagraphWhitespace(input.get(pipeIndex + 1))
+        && input.get(pipeIndex + 2) instanceof Literal next
+        && MARKDOWN_TABLE_SEPARATOR_PATTERN.matcher(next.value()).matches();
+  }
+
+  private static boolean isHyphenatedWordEnd(CharSequence cs) {
+    int length = cs.length();
+    return length >= 2 && cs.charAt(length - 1) == '-' && isWordChar(cs.charAt(length - 2));
+  }
+
+  private static boolean isWordChar(char c) {
+    return Character.isLetterOrDigit(c) || c == '_';
+  }
+
+  private static boolean isWordStart(String s) {
+    return !s.isEmpty() && isWordChar(s.charAt(0));
+  }
+
+  private static boolean isSuspendedHyphenConjunction(String s) {
+    return s.equals("and") || s.equals("or");
+  }
+
+  private static String consumeAdjacentWhitespace(PeekingIterator<Token> tokens) {
+    StringBuilder seenWhitespace = new StringBuilder();
+    while (tokens.peek() instanceof Whitespace || tokens.peek() instanceof BlockQuoteMarker) {
+      Token token = tokens.next();
+      if (token instanceof Whitespace) {
+        seenWhitespace.append(token.value());
+      }
+    }
+    return seenWhitespace.toString();
+  }
+
+  /// Where the input has two consecutive line breaks between literals, insert a `<p>` tag between
+  /// the literals.
+  ///
+  /// This method must be called after [#joinAdjacentLiteralsAndAdjacentWhitespace], as it assumes
+  /// that adjacent whitespace tokens have already been joined.
   private static ImmutableList<Token> inferParagraphTags(List<Token> input) {
     ImmutableList.Builder<Token> output = ImmutableList.builder();
 
@@ -488,14 +629,12 @@ final class JavadocLexer {
      */
   }
 
-  /**
-   * Replaces whitespace after a {@code href=...>} token with an "optional link break." This allows
-   * us to output either {@code <a href=foo>foo</a>} or {@code <a href=foo>\nfoo</a>}, depending on
-   * how much space we have left on the line.
-   *
-   * <p>This method must be called after {@link #joinAdjacentLiteralsAndAdjacentWhitespace}, as it
-   * assumes that adjacent whitespace tokens have already been joined.
-   */
+  /// Replaces whitespace after a `href=...>` token with an "optional link break." This allows us to
+  /// output either `<a href=foo>foo</a>` or `<a href=foo>\nfoo</a>`, depending on how much space we
+  /// have left on the line.
+  ///
+  /// This method must be called after [#joinAdjacentLiteralsAndAdjacentWhitespace], as it assumes
+  /// that adjacent whitespace tokens have already been joined.
   private static ImmutableList<Token> optionalizeSpacesAfterLinks(List<Token> input) {
     ImmutableList.Builder<Token> output = ImmutableList.builder();
 
@@ -520,11 +659,9 @@ final class JavadocLexer {
      */
   }
 
-  /**
-   * Adjust indentation inside `<pre>{@code` blocks.
-   *
-   * <p>Also trim leading and trailing blank lines, and move the trailing `}` to its own line.
-   */
+  /// Adjust indentation inside `<pre>{@code` blocks.
+  ///
+  /// Also trim leading and trailing blank lines, and move the trailing `}` to its own line.
   private static ImmutableList<Token> deindentPreCodeBlocks(List<Token> input) {
     // TODO: b/323389829 - De-indent {@snippet ...} blocks, too.
     ImmutableList.Builder<Token> output = ImmutableList.builder();
@@ -608,24 +745,20 @@ final class JavadocLexer {
     }
   }
 
-  /** Contexts that imply that we should not do HTML interpretation. */
+  /// Contexts that imply that we should not do HTML interpretation.
   private static final ImmutableSet<NestingContext> TAG_CONTEXTS =
       ImmutableSet.of(NestingContext.SNIPPET_CONTEXT, NestingContext.INLINE_TAG_CONTEXT);
 
-  /**
-   * Contexts that are opened by a left brace and closed by a matching right brace. These are the
-   * ones where a nested left brace should open a nested context.
-   */
+  /// Contexts that are opened by a left brace and closed by a matching right brace. These are the
+  /// ones where a nested left brace should open a nested context.
   private static final ImmutableSet<NestingContext> BRACE_CONTEXTS =
       ImmutableSet.of(
           NestingContext.SNIPPET_CONTEXT,
           NestingContext.INLINE_TAG_CONTEXT,
           NestingContext.BRACE_CONTEXT);
 
-  /**
-   * Contexts that preserve formatting, including line breaks and leading whitespace, within the
-   * context.
-   */
+  /// Contexts that preserve formatting, including line breaks and leading whitespace, within the
+  /// context.
   private static final ImmutableSet<NestingContext> PRESERVE_FORMATTING_CONTEXTS =
       ImmutableSet.of(
           NestingContext.HTML_PRE_CONTEXT,
@@ -635,19 +768,26 @@ final class JavadocLexer {
 
   private static final CharMatcher NEWLINE = CharMatcher.is('\n');
 
-  private static boolean hasMultipleNewlines(String s) {
+  static boolean hasMultipleNewlines(String s) {
     return NEWLINE.countIn(s) > 1;
   }
 
   /*
-   * This also eats any trailing whitespace. We would be smart enough to ignore that, anyway --
-   * except in the case of <pre>/<table>, inside which we otherwise leave whitespace intact.
+   * This also eats any trailing whitespace before the newline. We would be smart enough to ignore
+   * that, anyway -- except in the case of <pre>/<table>, inside which we otherwise leave whitespace
+   * intact.
    *
    * We'd remove the trailing whitespace later on (in JavaCommentsHelper.rewrite), but I feel safer
    * stripping it now: It otherwise might confuse our line-length count, which we use for wrapping.
    */
-  private static final Pattern CLASSIC_NEWLINE_PATTERN = compile("[ \t]*\n[ \t]*[*]?[ \t]?");
-  private static final Pattern MARKDOWN_NEWLINE_PATTERN = compile("[ \t]*\n[ \t]*");
+  /*
+   * The leading `///` or `*` characters and shared initial whitespace have been removed at the
+   * point where this pattern is applied.
+   */
+  private static final Pattern NEWLINE_PATTERN = compile("[ \t]*\n");
+  private static final Pattern WHITESPACE_PATTERN = compile("\\s+");
+  private static final Pattern BLOCKQUOTE_MARKER_PATTERN = compile("> ?");
+  private static final Pattern BLOCKQUOTE_LINE_PREFIX_PATTERN = compile("\n(?:[ \t]*>[ \t]?)+");
 
   // We ensure elsewhere that we match this only at the beginning of a line.
   // Only match tags that start with a lowercase letter, to avoid false matches on unescaped
@@ -682,6 +822,42 @@ final class JavadocLexer {
   private static final Pattern MARKDOWN_HARD_LINE_BREAK_PATTERN = compile("\\\\[ \t]*\n");
   private static final Pattern BACKSLASH_PLUS_CHARACTER_PATTERN = compile("\\\\.");
 
+  // GFM table separator tokens (`|-|`, `|---`, `:--`, `--:`, `---`, etc.).
+  private static final Pattern MARKDOWN_TABLE_SEPARATOR_PATTERN = compile("[:|-]*-[:|-]*");
+
+  // Ordered list items starting at 1 (only start number 1 can interrupt a paragraph).
+  private static final Pattern MARKDOWN_ORDERED_LIST_ITEM_PATTERN = compile("0{0,8}1[.)]");
+
+  // Backtick code fence openers (three or more backticks with no closing backtick in the token).
+  private static final Pattern MARKDOWN_BACKTICK_FENCE_PATTERN = compile("`{3,}[^`]*");
+
+  // CommonMark HTML block types 1-6, which can interrupt a paragraph (type 7 cannot).
+  private static final Pattern MARKDOWN_HTML_BLOCK_START_PATTERN =
+      compile(
+          """
+          <(?:script|pre|style|textarea)(?:>|$)
+          |<!--
+          |<\\?
+          |<![a-z]
+          |<!\\[CDATA\\[
+          |</?(?:address|article|aside
+            |base|basefont|blockquote|body
+            |caption|center|col|colgroup
+            |dd|details|dialog|dir|div|dl|dt
+            |fieldset|figcaption|figure|footer|form|frame|frameset
+            |h1|h2|h3|h4|h5|h6|head|header|hr|html
+            |iframe
+            |legend|li|link
+            |main|menu|menuitem
+            |nav|noframes
+            |ol|optgroup|option
+            |p|param
+            |search|section|summary
+            |table|tbody|td|tfoot|th|thead|title|tr|track
+            |ul)(?:/?>|$)
+          """,
+          CASE_INSENSITIVE | COMMENTS);
+
   /*
    * We exclude < so that we don't swallow following HTML tags. This lets us fix up "foo<p>" (~400
    * hits in Google-internal code).
@@ -696,11 +872,9 @@ final class JavadocLexer {
    */
   private static final Pattern MARKDOWN_LITERAL_PATTERN = compile(".\\p{IsAlphabetic}*", DOTALL);
 
-  /**
-   * The pattern used for "literals", things that do not have any special formatting meaning. This
-   * doesn't have to be a maximal sequence of literal characters, since adjacent literals will be
-   * joined together in a later step.
-   */
+  /// The pattern used for "literals", things that do not have any special formatting meaning. This
+  /// doesn't have to be a maximal sequence of literal characters, since adjacent literals will be
+  /// joined together in a later step.
   private Pattern literalPattern() {
     return classicJavadoc ? CLASSIC_LITERAL_PATTERN : MARKDOWN_LITERAL_PATTERN;
   }

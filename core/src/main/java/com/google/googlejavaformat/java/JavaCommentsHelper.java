@@ -15,7 +15,6 @@
 package com.google.googlejavaformat.java;
 
 import com.google.common.base.CharMatcher;
-import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableSet;
 import com.google.googlejavaformat.CommentsHelper;
 import com.google.googlejavaformat.Input.Tok;
@@ -27,7 +26,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** {@code JavaCommentsHelper} extends {@link CommentsHelper} to rewrite Java comments. */
+/// `JavaCommentsHelper` extends [CommentsHelper] to rewrite Java comments.
 final class JavaCommentsHelper implements CommentsHelper {
 
   private final String lineSeparator;
@@ -44,22 +43,25 @@ final class JavaCommentsHelper implements CommentsHelper {
   }
 
   @Override
-  public String rewrite(final Tok tok, final int maxWidth, final int column0) {
+  public String rewrite(Tok tok, int maxWidth, int column0) {
     if (!tok.isComment()) {
       return tok.getOriginalText();
     }
     String text = tok.getOriginalText();
+    if (isShebang(tok)) {
+      return CharMatcher.whitespace().trimTrailingFrom(text);
+    }
     if (tok.isJavadocComment() && options.formatJavadoc()) {
       if (text.startsWith("///")) {
         if (markdownJavadocPositions.contains(tok.getPosition())) {
-          return JavadocFormatter.formatJavadoc(text, column0, options.maxLineWidth());
+          return JavadocFormatter.formatJavadoc(text, column0, options.maxLineLength());
         }
       } else {
-        text = JavadocFormatter.formatJavadoc(text, column0, options.maxLineWidth());
+        text = JavadocFormatter.formatJavadoc(text, column0, options.maxLineLength());
       }
     }
-    final List<String> lines = new ArrayList<>();
-    final Iterator<String> it = Newlines.lineIterator(text);
+    List<String> lines = new ArrayList<>();
+    Iterator<String> it = Newlines.lineIterator(text);
     while (it.hasNext()) {
       if (tok.isSlashSlashComment()) {
         lines.add(CharMatcher.whitespace().trimFrom(it.next()));
@@ -80,13 +82,13 @@ final class JavaCommentsHelper implements CommentsHelper {
 
   // For non-javadoc-shaped block comments, shift the entire block to the correct
   // column, but do not adjust relative indentation.
-  private String preserveIndentation(final List<String> lines, final int column0) {
-    final StringBuilder builder = new StringBuilder();
+  private String preserveIndentation(List<String> lines, int column0) {
+    StringBuilder builder = new StringBuilder();
 
     // find the leftmost non-whitespace character in all trailing lines
     int startCol = -1;
     for (int i = 1; i < lines.size(); i++) {
-      final int lineIdx = CharMatcher.whitespace().negate().indexIn(lines.get(i));
+      int lineIdx = CharMatcher.whitespace().negate().indexIn(lines.get(i));
       if (lineIdx >= 0 && (startCol == -1 || lineIdx < startCol)) {
         startCol = lineIdx;
       }
@@ -96,8 +98,9 @@ final class JavaCommentsHelper implements CommentsHelper {
     builder.append(lines.get(0));
 
     // output all trailing lines with plausible indentation
+    String indentString = options.indentString(column0);
     for (int i = 1; i < lines.size(); ++i) {
-      builder.append(lineSeparator).append(Strings.repeat(" ", column0));
+      builder.append(lineSeparator).append(indentString);
       // check that startCol is valid index, e.g. for blank lines
       if (lines.get(i).length() >= startCol) {
         builder.append(lines.get(i).substring(startCol));
@@ -112,43 +115,57 @@ final class JavaCommentsHelper implements CommentsHelper {
   private String indentLineComments(Tok tok, List<String> lines, int column0) {
     lines = wrapLineComments(tok, lines, column0);
     StringBuilder builder = new StringBuilder();
-    builder.append(lines.get(0).trim());
-    final String indentString = Strings.repeat(" ", column0);
-    for (int i = 1; i < lines.size(); ++i) {
-      builder.append(lineSeparator).append(indentString).append(lines.get(i).trim());
+    String indentString = options.indentString(column0);
+    for (int i = 0; i < lines.size(); ++i) {
+      if (i > 0) {
+        builder.append(lineSeparator).append(indentString);
+      }
+      builder.append(CharMatcher.whitespace().trimFrom(lines.get(i)));
     }
     return builder.toString();
   }
 
+  private static final Pattern LINE_COMMENT_MISSING_SPACE_PREFIX =
+      Pattern.compile("^(//+)[^\\s/]", Pattern.UNICODE_CHARACTER_CLASS);
+
   // Preserve special `//noinspection` and `//$NON-NLS-x$` comments used by IDEs, which cannot
   // contain leading spaces.
-  private static final Pattern LINE_COMMENT_MISSING_SPACE_PREFIX =
-      Pattern.compile("^(//+)(?!noinspection|\\$NON-NLS-\\d+\\$)[^\\s/]");
+  private static final Pattern LINE_COMMENT_NO_SPACE_PREFIX =
+      Pattern.compile("^//+(noinspection|\\$NON-NLS-\\d+\\$)");
+
+  // Preserve leading `///usr/bin/env ...` shebang comments (such as JBang scripts) on line 1.
+  private static boolean isShebang(Tok tok) {
+    if (tok.getPosition() != 0) {
+      return false;
+    }
+    String text = tok.getOriginalText();
+    return text.startsWith("///usr/bin/env ") && !Newlines.containsBreaks(text);
+  }
 
   private List<String> wrapLineComments(Tok tok, List<String> lines, int column0) {
+    if (markdownJavadocPositions.contains(tok.getPosition())) {
+      // Don't wrap Markdown Javadoc comments as plain line comments, which would mangle them with
+      // `// ` on continuation lines. Normally, Markdown Javadoc comments don't reach here, but they
+      // do if we're running with `--skip-javadoc-formatting`.
+      return lines;
+    }
     List<String> result = new ArrayList<>();
     for (String line : lines) {
-      if (markdownJavadocPositions.contains(tok.getPosition())) {
-        // Don't wrap markdown comments. Eventually we will format them properly, but for now at
-        // least don't mangle them by wrapping with `// ` on the continuation lines.
-        result.add(line);
-        continue;
-      }
       // Add missing leading spaces to line comments: `//foo` -> `// foo`.
-      final Matcher matcher = LINE_COMMENT_MISSING_SPACE_PREFIX.matcher(line);
-      if (matcher.find()) {
-        final int length = matcher.group(1).length();
-        line = Strings.repeat("/", length) + " " + line.substring(length);
+      Matcher matcher = LINE_COMMENT_MISSING_SPACE_PREFIX.matcher(line);
+      if (matcher.find() && !LINE_COMMENT_NO_SPACE_PREFIX.matcher(line).find()) {
+        int length = matcher.group(1).length();
+        line = "/".repeat(length) + " " + line.substring(length);
       }
       if (line.startsWith("// MOE:")) {
         // don't wrap comments for https://github.com/google/MOE
         result.add(line);
         continue;
       }
-      while (line.length() + column0 > options.maxLineWidth()) {
-        int idx = options.maxLineWidth() - column0;
-        // only break on whitespace characters, and ignore the leading `// `
-        while (idx >= 2 && !CharMatcher.whitespace().matches(line.charAt(idx))) {
+      while (line.length() + column0 > options.maxLineLength()) {
+        int idx = options.maxLineLength() - column0;
+        // only break on breaking whitespace characters, and ignore the leading `// `
+        while (idx >= 2 && !CharMatcher.breakingWhitespace().matches(line.charAt(idx))) {
           idx--;
         }
         if (idx <= 2) {
@@ -164,14 +181,14 @@ final class JavaCommentsHelper implements CommentsHelper {
 
   // Remove leading whitespace (trailing was already removed), and re-indent.
   // Add a +1 indent before '*', and add the '*' if necessary.
-  private String indentJavadoc(final List<String> lines, final int column0) {
-    final StringBuilder builder = new StringBuilder();
+  private String indentJavadoc(List<String> lines, int column0) {
+    StringBuilder builder = new StringBuilder();
     builder.append(lines.get(0).trim());
-    final int indent = column0 + 1;
-    final String indentString = Strings.repeat(" ", indent);
+    int indent = column0 + 1;
+    String indentString = options.indentString(indent);
     for (int i = 1; i < lines.size(); ++i) {
       builder.append(lineSeparator).append(indentString);
-      final String line = lines.get(i).trim();
+      String line = lines.get(i).trim();
       if (!line.startsWith("*")) {
         builder.append("* ");
       }
@@ -181,12 +198,12 @@ final class JavaCommentsHelper implements CommentsHelper {
   }
 
   // Returns true if the comment looks like javadoc
-  private static boolean javadocShaped(final List<String> lines) {
-    final Iterator<String> it = lines.iterator();
+  private static boolean javadocShaped(List<String> lines) {
+    Iterator<String> it = lines.iterator();
     if (!it.hasNext()) {
       return false;
     }
-    final String first = it.next().trim();
+    String first = it.next().trim();
     // if it's actually javadoc, we're done
     if (first.startsWith("/**")) {
       return true;
